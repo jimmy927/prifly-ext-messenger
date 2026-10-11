@@ -10,8 +10,8 @@ import { threadUrl } from "./format";
 import type { Messenger } from "./messenger";
 import type { Draft } from "./state";
 
-/** Chip icons: `message-circle` is not one of prifly's yet, so the chip uses `link` until it is. */
-export const CHIP_ICON = "link";
+/** Chip icon: `messenger` is one of prifly's icons, the plugin's own. */
+export const CHIP_ICON = "messenger";
 
 export const DRAFT_PREFIX = "draft:";
 const MOST_DRAFTS = 20;
