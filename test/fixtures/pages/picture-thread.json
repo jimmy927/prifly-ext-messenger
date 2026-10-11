@@ -1,0 +1,41 @@
+{
+  "thread": {
+    "version": "2026-10-a",
+    "name": "Ada Lovelace",
+    "messages": [
+      {
+        "from": "Ada Lovelace",
+        "mine": false,
+        "at": "14:00",
+        "text": "Here is what I see",
+        "images": [
+          {
+            "src": "https://scontent.example/shot.png",
+            "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+          },
+          { "src": "https://scontent.example/too-big.png" },
+          {
+            "src": "https://scontent.example/anim.gif",
+            "dataUrl": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+          },
+          {
+            "src": "https://scontent.example/scan.bmp",
+            "dataUrl": "data:image/bmp;base64,Qk0eAAAAAAAAABoAAAAMAAAAAQABAAEAGAAAAP8A"
+          }
+        ]
+      },
+      {
+        "from": "Ada Lovelace",
+        "mine": false,
+        "at": "14:02",
+        "text": "",
+        "images": [
+          {
+            "src": "https://scontent.example/second.png",
+            "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+          }
+        ]
+      }
+    ]
+  }
+}

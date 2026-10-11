@@ -1,0 +1,22 @@
+{
+  "thread": {
+    "version": "2026-10-a",
+    "name": "Ada Lovelace",
+    "messages": [
+      {
+        "from": "Ada Lovelace",
+        "mine": false,
+        "at": "14:00",
+        "text": "Hi, the booking page shows an error",
+        "images": []
+      },
+      {
+        "from": "Ada Lovelace",
+        "mine": false,
+        "at": "14:02",
+        "text": "Can you look at the booking page?",
+        "images": []
+      }
+    ]
+  }
+}

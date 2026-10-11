@@ -1,0 +1,54 @@
+{
+  "probe": { "version": "2026-10-a", "state": "signed-in", "user": "Test Reader", "lang": "en" },
+  "threads": {
+    "version": "2026-10-a",
+    "threads": [
+      {
+        "id": "1001",
+        "e2ee": true,
+        "name": "Ada Lovelace",
+        "snippet": "Can you look at the booking page?",
+        "at": "14:02",
+        "unread": true,
+        "isGroup": false,
+        "folder": "inbox"
+      },
+      {
+        "id": "1002",
+        "e2ee": false,
+        "name": "Weekend crew",
+        "snippet": "Grace: see you at 5",
+        "at": "Tue",
+        "unread": false,
+        "isGroup": true,
+        "folder": "inbox"
+      },
+      {
+        "id": "1003",
+        "e2ee": true,
+        "name": "Charles Babbage",
+        "snippet": "Thanks!",
+        "at": "Mon",
+        "unread": false,
+        "isGroup": false,
+        "folder": "inbox"
+      }
+    ]
+  },
+  "threadsRequests": {
+    "version": "2026-10-a",
+    "threads": [
+      {
+        "id": "2001",
+        "e2ee": false,
+        "name": "Unknown Sender",
+        "snippet": "Hello, is this still available?",
+        "at": "Sun",
+        "unread": true,
+        "isGroup": false,
+        "folder": "requests"
+      }
+    ]
+  },
+  "draft": { "version": "2026-10-a", "filled": true, "reason": "" }
+}

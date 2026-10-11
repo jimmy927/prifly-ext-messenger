@@ -1,0 +1,318 @@
+/**
+ * The plugin's core: what it knows of the reader's Messenger, how it reads it through the Helper,
+ * and when. The state is kept in `state.json`; reads go to the one background tab, paced by the
+ * Helper; the poll loop wakes only while the Helper is connected with user scripts on, and reads
+ * the list of conversations, never a thread, in the background.
+ */
+
+import type { ExtensionApi } from "@prifly/extension-api";
+import { threadUrl } from "./format";
+import type { FailKind, Helper, RunOptions } from "./helper";
+import { draftCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "./page";
+import { type Problem, problemOf, whyNot } from "./problem";
+import {
+  type DraftResult,
+  type Folder,
+  type ProbeState,
+  parseDraft,
+  parseProbe,
+  parseThread,
+  parseThreads,
+  type ThreadRead,
+  type ThreadRow,
+} from "./results";
+import { BASE_URL, REQUESTS_URL, SELECTORS } from "./selectors";
+import { type State, saveState } from "./state";
+
+export type Clock = { now(): number; timer(fn: () => void, ms: number): () => void };
+
+export const realClock: Clock = {
+  now: () => Date.now(),
+  timer: (fn, ms) => {
+    const id = setTimeout(fn, ms);
+    return () => clearTimeout(id);
+  },
+};
+
+/** A read this young answers a tool without going to the browser. */
+export const CACHE_MS = 120_000;
+export const BACKOFF_MS = 30 * 60_000;
+const LIST_LIMIT = 40;
+
+export type Access = ProbeState | "unknown";
+type Read<T> = { ok: true; value: T } | { ok: false; kind: FailKind; message: string };
+
+export type Hooks = { changed(): void };
+
+export class Messenger {
+  access: Access = "unknown";
+  lastError = "";
+  showIgnored = false;
+  private failures = 0;
+  private backedOff = false;
+  private lastTry = 0;
+  private polls = 0;
+  private running: Promise<void> | null = null;
+  private ticking: Promise<void> | null = null;
+  private cancel: (() => void) | null = null;
+  private stopped = true;
+  private wasReady = false;
+
+  readonly api: ExtensionApi;
+  readonly helper: Helper;
+  readonly state: State;
+  private readonly clock: Clock;
+  private readonly random: () => number;
+  private readonly hooks: Hooks;
+
+  constructor(
+    api: ExtensionApi,
+    helper: Helper,
+    state: State,
+    clock: Clock,
+    random: () => number,
+    hooks: Hooks,
+  ) {
+    this.api = api;
+    this.helper = helper;
+    this.state = state;
+    this.clock = clock;
+    this.random = random;
+    this.hooks = hooks;
+  }
+
+  now(): number {
+    return this.clock.now();
+  }
+
+  pollMinutes(): number {
+    const value = this.api.settings?.["pollMinutes"];
+    return typeof value === "number" && value >= 0 ? Math.min(value, 1440) : 5;
+  }
+
+  readRequests(): boolean {
+    return this.api.settings?.["readRequests"] === true;
+  }
+
+  ready(): boolean {
+    return this.helper.readiness() === "ready";
+  }
+
+  /** The one thing in the way, or null when the conversations can be read. */
+  problem(): Problem | null {
+    return problemOf(this.helper.readiness(), this.access);
+  }
+
+  /** Starts watching the Helper and polling; the function it returns stops both. */
+  start(): () => void {
+    this.stopped = false;
+    this.wasReady = this.ready();
+    this.helper.onStatus(() => this.statusChanged());
+    if (this.wasReady && this.pollMinutes() > 0)
+      this.ticking = this.refresh(false).catch(() => undefined);
+    else this.schedule();
+    return () => {
+      this.stopped = true;
+      this.cancel?.();
+      this.cancel = null;
+    };
+  }
+
+  /** Resolves when the reads that are running have ended. */
+  async settled(): Promise<void> {
+    await this.running;
+    await this.ticking;
+  }
+
+  settingsChanged(): void {
+    this.schedule();
+    this.hooks.changed();
+  }
+
+  private statusChanged(): void {
+    const ready = this.ready();
+    if (ready && !this.wasReady && this.pollMinutes() > 0)
+      this.ticking = this.refresh(false).catch(() => undefined);
+    this.wasReady = ready;
+    this.hooks.changed();
+  }
+
+  /** The next poll: `pollMinutes` give or take 30 %, or 30 minutes while backed off. */
+  private schedule(): void {
+    this.cancel?.();
+    this.cancel = null;
+    const minutes = this.pollMinutes();
+    if (this.stopped || minutes <= 0) return;
+    const delay = this.backedOff
+      ? BACKOFF_MS
+      : Math.round(minutes * 60_000 * (0.7 + this.random() * 0.6));
+    this.cancel = this.clock.timer(() => {
+      this.ticking = this.tick();
+    }, delay);
+  }
+
+  private async tick(): Promise<void> {
+    if (!this.ready()) return this.schedule();
+    await this.refresh(false).catch(() => undefined);
+  }
+
+  /** Reads the conversation list again (probe, then threads); concurrent callers share one read. */
+  refresh(manual: boolean): Promise<void> {
+    if (this.running === null) {
+      this.running = this.readAll(manual).finally(() => {
+        this.running = null;
+      });
+    }
+    return this.running;
+  }
+
+  /** For the chooser: reads when nothing was tried for two minutes. */
+  async ensureFresh(): Promise<void> {
+    if (this.ready() && this.now() - this.lastTry > CACHE_MS) await this.refresh(false);
+  }
+
+  private async readAll(manual: boolean): Promise<void> {
+    this.lastTry = this.now();
+    this.polls++;
+    try {
+      await this.readInbox(manual || this.polls % 3 === 1);
+    } catch (caught) {
+      this.fail("other", caught instanceof Error ? caught.message : String(caught));
+    }
+    this.schedule();
+    this.hooks.changed();
+  }
+
+  private fail(kind: FailKind, message: string): void {
+    this.failures++;
+    this.lastError = `${kind}: ${message}`;
+    this.backedOff = this.failures >= 2;
+    this.api.log("read_failed", { kind, message: message.slice(0, 200) });
+  }
+
+  private async readInbox(withRequests: boolean): Promise<void> {
+    const probe = await this.call(probeCode(), parseProbe, { url: BASE_URL, retry: "safe" });
+    if (!probe.ok) return this.fail(probe.kind, probe.message);
+    this.access = probe.value.state;
+    if (probe.value.state !== "signed-in") {
+      // Checkpoint, signed out, PIN: asking again soon would only look like what Facebook doubts.
+      this.failures = 0;
+      this.backedOff = true;
+      return;
+    }
+    const inbox = await this.threadsOf("inbox", BASE_URL);
+    if (!inbox.ok) return this.fail(inbox.kind, inbox.message);
+    let requests = this.state.threads.filter((row) => row.folder === "requests");
+    if (this.readRequests() && withRequests) {
+      const asked = await this.threadsOf("requests", REQUESTS_URL);
+      if (asked.ok) requests = asked.value;
+    }
+    this.state.threads = [...inbox.value, ...requests];
+    this.state.readAt = this.now();
+    this.failures = 0;
+    this.backedOff = false;
+    this.lastError = "";
+    await saveState(this.api.folder, this.state);
+  }
+
+  private threadsOf(folder: Folder, url: string): Promise<Read<ThreadRow[]>> {
+    return this.call(threadsCode(LIST_LIMIT, folder), (v) => parseThreads(v, folder), {
+      url,
+      waitFor: SELECTORS.threadLink,
+      retry: "safe",
+    });
+  }
+
+  private async call<T>(
+    code: string,
+    parse: (value: unknown) => T | null,
+    options: RunOptions,
+  ): Promise<Read<T>> {
+    const out = await this.helper.run(code, options);
+    if (!out.ok) return out;
+    const value = parse(out.value);
+    if (value !== null) return { ok: true, value };
+    this.helper.forgetTab();
+    return {
+      ok: false,
+      kind: "other",
+      message: `Messenger's page gave an answer this plugin cannot read (page code ${PAGE_VERSION}).`,
+    };
+  }
+
+  /** Why Messenger cannot be read now, as an Error; returns when it can. */
+  mustBeReady(): void {
+    const problem = this.problem();
+    if (problem !== null) throw new Error(whyNot(problem));
+  }
+
+  /** The conversations for a tool: the cache when under two minutes old, else a read. */
+  async list(): Promise<ThreadRow[]> {
+    this.mustBeReady();
+    const fresh = this.state.readAt > 0 && this.now() - this.state.readAt < CACHE_MS;
+    if (!fresh) await this.refresh(false);
+    this.mustBeReady();
+    if (this.state.readAt === 0)
+      throw new Error(`Messenger could not be read: ${this.lastError || "no answer"}.`);
+    return this.state.threads.filter((row) => row.folder === "inbox" || this.readRequests());
+  }
+
+  row(id: string): ThreadRow | undefined {
+    return this.state.threads.find((row) => row.id === id);
+  }
+
+  /** The thread's page, read in the one tab: the last `max` messages, pictures inside. */
+  async readThread(id: string, max: number): Promise<ThreadRead> {
+    this.mustBeReady();
+    const url = threadUrl(id, this.row(id)?.e2ee ?? false);
+    const read = await this.call(threadCode(max), parseThread, {
+      url,
+      waitFor: SELECTORS.messageArea,
+      retry: "safe",
+      timeoutMs: 120_000,
+    });
+    if (!read.ok) throw new Error(`The conversation could not be read: ${read.message}`);
+    return read.value;
+  }
+
+  /** Puts the text in the composer of the thread's tab, which is brought to the front. */
+  async fillComposer(id: string, text: string): Promise<DraftResult> {
+    this.mustBeReady();
+    const url = threadUrl(id, this.row(id)?.e2ee ?? false);
+    const tab = await this.helper.ensureTab({ url, active: true });
+    if (!tab.ok) return { filled: false, reason: tab.message };
+    const done = await this.call(draftCode(text), parseDraft, {
+      url,
+      waitFor: SELECTORS.composer,
+      retry: "never",
+    });
+    return done.ok ? done.value : { filled: false, reason: done.message };
+  }
+
+  /** Brings the Messenger tab to the front, at the thread when one is named. */
+  async openTab(id?: string): Promise<string> {
+    const url = id === undefined ? BASE_URL : threadUrl(id, this.row(id)?.e2ee ?? false);
+    const tab = await this.helper.ensureTab({ url, active: true });
+    return tab.ok ? "Messenger is open in your browser." : `Could not open the tab: ${tab.message}`;
+  }
+
+  knows(sessionId: string): boolean {
+    return (
+      (this.api.session?.(sessionId) ?? null) !== null ||
+      this.api.sessions().some((s) => s.id === sessionId)
+    );
+  }
+
+  /** The linked sessions of a conversation that still exist. */
+  sessionsOf(id: string): string[] {
+    return (this.state.links[id] ?? []).filter((sessionId) => this.knows(sessionId));
+  }
+
+  async save(): Promise<void> {
+    await saveState(this.api.folder, this.state);
+  }
+
+  changed(): void {
+    this.hooks.changed();
+  }
+}

@@ -1,0 +1,310 @@
+/**
+ * The code that runs inside the reader's Facebook tab. Each function here is real TypeScript, so it
+ * is typechecked and tested under happy-dom, and `page.ts` sends its source text into the tab with
+ * `fn.toString()`.
+ *
+ * That is why every function is self-contained: it may call only the other `page*` functions listed
+ * with it in `page.ts` and the globals of a page (`document` comes in as `doc`), never an import or a
+ * constant of this module. Every pattern and label arrives in the table `t`, from `selectors.ts`.
+ */
+
+import type { Table } from "./selectors";
+
+export type PageImage = { src: string; dataUrl?: string };
+export type PageMessage = {
+  from: string;
+  mine: boolean;
+  at: string;
+  text: string;
+  images: PageImage[];
+};
+export type PageThread = {
+  id: string;
+  e2ee: boolean;
+  name: string;
+  snippet: string;
+  at: string;
+  unread: boolean;
+  isGroup: boolean;
+  folder: string;
+};
+export type ThreadArgs = {
+  version: string;
+  max: number;
+  pauseMin: number;
+  pauseMax: number;
+  maxScrolls: number;
+  maxImages: number;
+  maxImageBytes: number;
+};
+
+/** The visible text of an element, one entry per run of text, in reading order. */
+export function pageTexts(el: Element): string[] {
+  const out: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (text !== "") out.push(text);
+      return;
+    }
+    for (const child of Array.from(node.childNodes)) walk(child);
+  };
+  walk(el);
+  return out;
+}
+
+/** Whether the text contains one of the labels, in any case. */
+export function pageHas(text: string, labels: string[]): boolean {
+  const low = text.toLowerCase();
+  return labels.some((label) => low.includes(label.toLowerCase()));
+}
+
+/** The signed-in state of the page, from its address and what it shows. */
+export function pageState(doc: Document, t: Table): string {
+  const path = doc.location?.pathname ?? "";
+  if (t.checkpointPaths.some((part) => path.includes(part))) return "checkpoint";
+  const asksPin =
+    doc.querySelector(t.pinInput) !== null && pageHas(doc.body.textContent ?? "", t.labels.pin);
+  if (asksPin) return "pin-needed";
+  if (doc.querySelector(t.loginForm) !== null || path.includes("/login")) return "signed-out";
+  if (doc.querySelector(t.threadLink) !== null || doc.querySelector(t.composer) !== null) {
+    return "signed-in";
+  }
+  return "unknown";
+}
+
+/** Who the page says is signed in; "" when it does not say. */
+export function pageUser(doc: Document, t: Table): string {
+  for (const el of Array.from(doc.querySelectorAll(t.userLabel))) {
+    const label = (el.getAttribute("aria-label") ?? "").trim();
+    if (label !== "") return label;
+  }
+  return "";
+}
+
+/** probe: is the reader signed in, and as whom. */
+export function pageProbe(doc: Document, t: Table, a: { version: string }) {
+  return {
+    version: a.version,
+    state: pageState(doc, t),
+    user: pageUser(doc, t),
+    lang: doc.documentElement.lang,
+  };
+}
+
+/** Whether a rail entry says it has unread messages ("Mark as unread" says the opposite). */
+export function pageUnread(row: Element, t: Table): boolean {
+  const labels = Array.from(row.querySelectorAll("[aria-label]")).map(
+    (el) => el.getAttribute("aria-label") ?? "",
+  );
+  return [...labels, ...pageTexts(row)].some(
+    (x) => pageHas(x, t.labels.unread) && !pageHas(x, t.labels.notUnread),
+  );
+}
+
+/** One rail entry as a thread; null for a link that holds no thread id. */
+export function pageThreadOf(link: Element, t: Table, folder: string): PageThread | null {
+  const found = new RegExp(t.threadPath).exec(link.getAttribute("href") ?? "");
+  const id = found?.[2];
+  if (id === undefined) return null;
+  const row = link.closest(t.railRow) ?? link;
+  const parts = pageTexts(link).filter((x) => x !== "·" && !pageHas(x, t.labels.unread));
+  const at = parts.length > 2 ? (parts.at(-1) ?? "") : "";
+  const snippet = parts.slice(1, at === "" ? undefined : -1).join(" ");
+  const unread = pageUnread(row, t);
+  return {
+    id,
+    e2ee: found?.[1] !== undefined,
+    name: parts[0] ?? "",
+    snippet,
+    at,
+    unread,
+    isGroup: row.querySelectorAll(t.avatar).length >= 2,
+    folder,
+  };
+}
+
+/** threads: the conversations of the left rail, no more than `limit`, no scrolling. */
+export function pageThreads(
+  doc: Document,
+  t: Table,
+  a: { version: string; limit: number; folder: string },
+) {
+  const threads: PageThread[] = [];
+  const seen = new Set<string>();
+  for (const link of Array.from(doc.querySelectorAll(t.threadLink))) {
+    if (threads.length >= a.limit) break;
+    const thread = pageThreadOf(link, t, a.folder);
+    if (thread === null || seen.has(thread.id)) continue;
+    seen.add(thread.id);
+    threads.push(thread);
+  }
+  return { version: a.version, threads };
+}
+
+/** The pictures of a message row, without avatars and emoji. */
+export function pageImages(row: Element, t: Table): PageImage[] {
+  const out: PageImage[] = [];
+  for (const img of Array.from(row.querySelectorAll(t.image))) {
+    const src = img.getAttribute("src") ?? "";
+    const side = Number(img.getAttribute("width")) || (img as HTMLImageElement).naturalWidth || 0;
+    if (src === "" || (side > 0 && side < t.imageMin)) continue;
+    out.push({ src });
+  }
+  return out;
+}
+
+/** One message row as a message; null for a date separator or a row with nothing in it. */
+export function pageMessage(
+  row: Element,
+  t: Table,
+  day: string,
+  title: string,
+): PageMessage | null {
+  const parts = pageTexts(row);
+  const body = Array.from(row.querySelectorAll(t.messageText))
+    .map((el) => (el.textContent ?? "").trim())
+    .filter((x) => x !== "");
+  const images = pageImages(row, t);
+  if (body.length === 0 && images.length === 0) return null;
+  const mine = parts.some((part) => pageHas(part, t.labels.mine) && !body.includes(part));
+  const heading = row.querySelector(t.rowHeading)?.textContent?.trim() ?? "";
+  const time = row.querySelector(t.time);
+  const at = time?.getAttribute("datetime") ?? time?.textContent?.trim() ?? day;
+  return {
+    from: mine ? "You" : heading !== "" ? heading : title || "Them",
+    mine,
+    at,
+    text: body.join("\n"),
+    images,
+  };
+}
+
+/** The messages that are on the page now, oldest first. */
+export function pageMessages(doc: Document, t: Table): PageMessage[] {
+  const title = doc.querySelector(t.threadTitle)?.textContent?.trim() ?? "";
+  const out: PageMessage[] = [];
+  let day = "";
+  for (const row of Array.from(doc.querySelectorAll(`${t.messageRow}, ${t.dateBreak}`))) {
+    if (row.matches(t.dateBreak)) {
+      day = (row.textContent ?? "").trim();
+      continue;
+    }
+    const message = pageMessage(row, t, day, title);
+    if (message !== null) out.push(message);
+  }
+  return out;
+}
+
+export function pageKey(message: PageMessage): string {
+  return [message.from, message.at, message.text, message.images.map((i) => i.src).join(",")].join(
+    "|",
+  );
+}
+
+/** A pause a person would make, in ms between `min` and `max`. */
+export function pageSleep(win: Window, min: number, max: number): Promise<void> {
+  const ms = min + Math.random() * Math.max(0, max - min);
+  return new Promise((done) => win.setTimeout(done, ms));
+}
+
+/** Scrolls the thread back, with a pause between scrolls, until `a.max` messages are in hand. */
+export async function pageGather(
+  doc: Document,
+  win: Window,
+  t: Table,
+  a: ThreadArgs,
+): Promise<PageMessage[]> {
+  let all = pageMessages(doc, t);
+  const seen = new Set(all.map(pageKey));
+  let idle = 0;
+  for (let i = 0; i < a.maxScrolls && all.length < a.max && idle < 2; i++) {
+    const box = doc.querySelector(t.scroller);
+    if (box === null) break;
+    box.scrollTop = 0;
+    await pageSleep(win, a.pauseMin, a.pauseMax);
+    const fresh = pageMessages(doc, t).filter((m) => !seen.has(pageKey(m)));
+    idle = fresh.length === 0 ? idle + 1 : 0;
+    for (const m of fresh) seen.add(pageKey(m));
+    all = [...fresh, ...all];
+  }
+  return all.slice(-a.max);
+}
+
+/** One picture as a data URL, or null when it cannot be had or is too big. */
+export async function pageFetchImage(
+  win: Window & typeof globalThis,
+  src: string,
+  limit: number,
+): Promise<string | null> {
+  try {
+    const blob = await (await win.fetch(src)).blob();
+    if (blob.size > limit) return null;
+    return await new Promise<string | null>((done) => {
+      const reader = new win.FileReader();
+      reader.onload = () => done(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => done(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Turns the newest pictures into data URLs, at most `a.maxImages`; the rest keep their src. */
+export async function pageEmbed(
+  win: Window & typeof globalThis,
+  messages: PageMessage[],
+  a: ThreadArgs,
+): Promise<void> {
+  let tried = 0;
+  for (const message of [...messages].reverse()) {
+    for (const image of [...message.images].reverse()) {
+      if (tried >= a.maxImages) return;
+      tried++;
+      const dataUrl = await pageFetchImage(win, image.src, a.maxImageBytes);
+      if (dataUrl !== null) image.dataUrl = dataUrl;
+    }
+  }
+}
+
+/** thread: the open conversation's last `max` messages, with the newest pictures inside. */
+export async function pageThread(doc: Document, t: Table, a: ThreadArgs) {
+  const win = doc.defaultView as (Window & typeof globalThis) | null;
+  if (win === null) return { version: a.version, messages: [], name: "", error: "no window" };
+  const messages = await pageGather(doc, win, t, a);
+  await pageEmbed(win, messages, a);
+  const name = doc.querySelector(t.threadTitle)?.textContent?.trim() ?? "";
+  return { version: a.version, name, messages };
+}
+
+/** Puts the caret at the end of the composer, where the text goes. */
+export function pageCaretAtEnd(doc: Document, box: HTMLElement): void {
+  try {
+    const selection = doc.defaultView?.getSelection();
+    const range = doc.createRange();
+    range.selectNodeContents(box);
+    range.collapse(false);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  } catch {
+    // The caret stays where focus put it.
+  }
+}
+
+/** draft: the text into the composer, line by line; Enter is never pressed. */
+export function pageDraft(doc: Document, t: Table, a: { version: string; text: string }) {
+  const boxes = Array.from(doc.querySelectorAll<HTMLElement>(t.composer));
+  const box = boxes.find((b) => b.closest(t.main) !== null) ?? boxes.at(-1);
+  if (box === undefined) return { version: a.version, filled: false, reason: "no-composer" };
+  box.focus();
+  pageCaretAtEnd(doc, box);
+  let ok = true;
+  a.text.split("\n").forEach((line, index) => {
+    if (index > 0) ok = doc.execCommand("insertLineBreak") && ok;
+    if (line !== "") ok = doc.execCommand("insertText", false, line) && ok;
+  });
+  const head = (a.text.split("\n")[0] ?? "").trim().slice(0, 20);
+  const filled = ok && (box.textContent ?? "").includes(head);
+  return { version: a.version, filled, reason: filled ? "" : "not-in-box" };
+}

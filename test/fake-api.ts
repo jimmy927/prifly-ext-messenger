@@ -18,10 +18,12 @@ import type {
   ExtensionFetchOptions,
   ExtensionNeedsSignIn,
   ExtensionPickAnswer,
+  ExtensionSession,
   ExtensionTool,
   LauncherFlag,
   SettingValues,
 } from "@prifly/extension-api";
+import type { ExtensionHelperApi } from "../helper-types";
 
 /** A connected account the fake knows, with the scopes it was granted. */
 export type FakeAccount = { id: string; provider: string; account: string; scopes: string[] };
@@ -168,6 +170,8 @@ export type FakeApi = {
   flags: Map<string, LauncherFlag | null>;
   notices: { text: string; tone: string | undefined; session: string | undefined }[];
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
+  /** What the extension handed sessions through `api.prompt`. */
+  prompts: { session: string; text: string }[];
 };
 
 /** A fake `api`; parts left out of `options` are prifly's quiet defaults. */
@@ -176,6 +180,8 @@ export function fakeApi(
     connections?: ExtensionConnectionsApi;
     settings?: SettingValues;
     folder?: string;
+    sessions?: ExtensionSession[];
+    helper?: ExtensionHelperApi;
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
@@ -184,9 +190,12 @@ export function fakeApi(
     flags: new Map(),
     notices: [],
     logs: [],
+    prompts: [],
   };
-  const api: ExtensionApi = {
-    features: ["settings", "start-session", "session-lookup"],
+  const known = options.sessions ?? [];
+  const api: ExtensionApi & { helper?: ExtensionHelperApi } = {
+    features: ["settings", "start-session", "session-lookup", "helper"],
+    ...(options.helper === undefined ? {} : { helper: options.helper }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.connections === undefined ? {} : { connections: options.connections }),
     tools: {
@@ -201,14 +210,17 @@ export function fakeApi(
       void fake.notices.push({ text, tone: notifyOptions?.tone, session: notifyOptions?.session }),
     machines: { report: () => undefined },
     onAction: () => undefined,
-    sessions: () => [],
-    session: () => null,
+    sessions: () => known,
+    session: (id) => known.find((each) => each.id === id) ?? null,
     log: (event, fields) => void fake.logs.push({ event, fields }),
     folder: options.folder ?? process.cwd(),
     paths: [],
     cloud: { sessions: async () => [], transcript: async () => [] },
     accounts: () => [],
-    prompt: async () => ({ delivered: false }),
+    prompt: async (session, text) => {
+      fake.prompts.push({ session, text });
+      return { delivered: true };
+    },
     start: async () => ({ started: false, reason: "A fake api starts no session." }),
     snooze: () => undefined,
     dialog: async () => null,

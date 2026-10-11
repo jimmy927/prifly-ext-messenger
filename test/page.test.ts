@@ -1,0 +1,299 @@
+import { expect, test } from "bun:test";
+import { draftCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "../page";
+import { parseDraft, parseProbe, parseThread, parseThreads } from "../results";
+import { html, pageEnv, runCode } from "./page-env";
+
+const NO_PAUSE = { min: 0, max: 0 };
+
+async function probe(body: string, url?: string) {
+  return await runCode(probeCode(), pageEnv(body, url));
+}
+
+test("probe tells the four states apart and stamps the version", async () => {
+  expect(await probe(html("rail-en"))).toEqual({
+    version: PAGE_VERSION,
+    state: "signed-in",
+    user: "",
+    lang: "en",
+  });
+  expect(await probe(html("signed-out"))).toMatchObject({ state: "signed-out" });
+  expect(await probe("<p>nothing</p>", "https://www.facebook.com/checkpoint/1501/")).toMatchObject({
+    state: "checkpoint",
+  });
+  expect(await probe(html("pin"))).toMatchObject({ state: "pin-needed" });
+});
+
+test("probe does not call a page it does not know signed in", async () => {
+  const result = await probe("<p>loading</p>");
+  expect(result).toMatchObject({ state: "unknown" });
+  expect(parseProbe(result)).toBeNull();
+});
+
+test("probe reads the language and, when the page says it, who is signed in", async () => {
+  const body = `<div role="banner"><a role="link" aria-label="Test Reader" href="/me"></a></div>${html("rail-sv")}`;
+  expect(await runCode(probeCode(), pageEnv(body, undefined, "sv"))).toMatchObject({
+    state: "signed-in",
+    user: "Test Reader",
+    lang: "sv",
+  });
+});
+
+test("threads parse the English rail: names, snippets, times, unread, groups, e2ee links", async () => {
+  const result = await runCode(threadsCode(30), pageEnv(html("rail-en")));
+  const rows = parseThreads(result, "inbox");
+  expect(rows).toEqual([
+    {
+      id: "1001",
+      e2ee: true,
+      name: "Ada Lovelace",
+      snippet: "Can you look at the booking page?",
+      at: "14:02",
+      unread: true,
+      isGroup: false,
+      folder: "inbox",
+    },
+    {
+      id: "1002",
+      e2ee: false,
+      name: "Weekend crew",
+      snippet: "Grace: see you at 5",
+      at: "Tue",
+      unread: false,
+      isGroup: true,
+      folder: "inbox",
+    },
+    // "Mark as unread" is a menu word, not an unread conversation.
+    {
+      id: "1003",
+      e2ee: true,
+      name: "Charles Babbage",
+      snippet: "Thanks!",
+      at: "Mon",
+      unread: false,
+      isGroup: false,
+      folder: "inbox",
+    },
+    {
+      id: "1004",
+      e2ee: false,
+      name: "Grace Hopper",
+      snippet: "Sent a photo",
+      at: "Sun",
+      unread: true,
+      isGroup: false,
+      folder: "inbox",
+    },
+  ]);
+  expect(result).toMatchObject({ version: PAGE_VERSION });
+});
+
+test("threads parse the Swedish rail with the same table", async () => {
+  const rows = parseThreads(
+    await runCode(threadsCode(30), pageEnv(html("rail-sv"), undefined, "sv")),
+    "inbox",
+  );
+  expect(rows?.map((row) => [row.id, row.name, row.unread, row.isGroup, row.e2ee])).toEqual([
+    ["3001", "Åsa Ödman", true, false, true],
+    ["3002", "Helgkompisar", false, true, true],
+  ]);
+  expect(rows?.[0]?.snippet).toBe("Kan du titta på bokningssidan?");
+});
+
+test("threads stop at the limit and carry the folder they were asked for", async () => {
+  const result = await runCode(threadsCode(2, "requests"), pageEnv(html("rail-en")));
+  const rows = parseThreads(result, "requests");
+  expect(rows?.map((row) => row.id)).toEqual(["1001", "1002"]);
+  expect(
+    (result as { threads: { folder: string }[] }).threads.every((t) => t.folder === "requests"),
+  ).toBe(true);
+});
+
+test("a thread's messages come back oldest first with sender, side, time and pictures", async () => {
+  const result = await runCode(threadCode(60, NO_PAUSE), pageEnv(html("thread-en")));
+  const read = parseThread(result);
+  expect(read?.name).toBe("Ada Lovelace");
+  expect(read?.messages).toEqual([
+    {
+      from: "Ada Lovelace",
+      mine: false,
+      at: "2026-10-11T14:02:00Z",
+      text: "Can you look at the booking page?",
+      images: [],
+    },
+    { from: "You", mine: true, at: "2026-10-11T14:03:00Z", text: "Sure, one minute", images: [] },
+    // The avatar (32 px) is not a picture of the message.
+    {
+      from: "Ada Lovelace",
+      mine: false,
+      at: "Today",
+      text: "Here is the error",
+      images: [{ src: "https://scontent.example/shot.png" }],
+    },
+  ]);
+});
+
+test("a Swedish thread reads as one with the 'Du skickade' side marker", async () => {
+  const read = parseThread(
+    await runCode(threadCode(60, NO_PAUSE), pageEnv(html("thread-sv"), undefined, "sv")),
+  );
+  expect(read?.messages.map((m) => [m.from, m.mine, m.text])).toEqual([
+    ["Åsa Ödman", false, "Kan du titta på bokningssidan?"],
+    ["You", true, "Ja, strax"],
+  ]);
+});
+
+test("the pause between scrolls is a person's by default and the code is a plain async function", () => {
+  const code = threadCode(60);
+  expect(code).toContain('"pauseMin":600');
+  expect(code).toContain('"pauseMax":1400');
+  expect(code.startsWith(`/* messenger:thread ${PAGE_VERSION} */`)).toBe(true);
+  expect(code).toContain("(async () => {");
+});
+
+function row(n: number): string {
+  return `<div role="row"><h4>Ada Lovelace</h4><div dir="auto">message ${n}</div><time datetime="t${n}">${n}</time></div>`;
+}
+
+test("a thread is scrolled back until max messages, and not past what exists", async () => {
+  const window = pageEnv(
+    `<div role="main"><h1>Ada</h1><div role="grid">${row(9)}${row(10)}</div></div>`,
+  );
+  const grid = window.document.querySelector('[role="grid"]');
+  if (grid === null) throw new Error("no grid");
+  let first = 9;
+  let scrolls = 0;
+  // Setting scrollTop to 0 loads two older messages above, the way the page does.
+  Object.defineProperty(grid, "scrollTop", {
+    get: () => 0,
+    set: () => {
+      scrolls++;
+      first = Math.max(1, first - 2);
+      grid.innerHTML = Array.from({ length: 11 - first }, (_, i) => row(first + i)).join("");
+    },
+  });
+  const wanted = parseThread(await runCode(threadCode(5, NO_PAUSE), window));
+  expect(wanted?.messages.map((m) => m.text)).toEqual([
+    "message 6",
+    "message 7",
+    "message 8",
+    "message 9",
+    "message 10",
+  ]);
+  expect(scrolls).toBe(2);
+
+  const all = parseThread(await runCode(threadCode(100, NO_PAUSE), window));
+  expect(all?.messages).toHaveLength(10);
+  expect(all?.messages[0]?.text).toBe("message 1");
+});
+
+type FetchFake = (src: string) => Promise<{ blob: () => Promise<Blob> }>;
+
+test("pictures become data URLs in the page: at most 8, newest first, the src kept when it fails", async () => {
+  const images = Array.from(
+    { length: 10 },
+    (_, i) => `<img src="https://scontent.example/p${i}.png" width="300" />`,
+  ).join("");
+  const window = pageEnv(
+    `<div role="main"><h1>Ada</h1><div role="grid"><div role="row"><div dir="auto">ten pictures</div>${images}</div></div></div>`,
+  );
+  const asked: string[] = [];
+  const fetchFake: FetchFake = async (src) => {
+    asked.push(src);
+    if (src.endsWith("p8.png")) throw new Error("blocked");
+    if (src.endsWith("p7.png"))
+      return {
+        blob: async () =>
+          new window.Blob([new Uint8Array(4_000_001)], { type: "image/png" }) as unknown as Blob,
+      };
+    return { blob: async () => new window.Blob(["png"], { type: "image/png" }) as unknown as Blob };
+  };
+  (window as unknown as { fetch: FetchFake }).fetch = fetchFake;
+  const read = parseThread(await runCode(threadCode(10, NO_PAUSE), window));
+  const pictures = read?.messages[0]?.images ?? [];
+  expect(pictures).toHaveLength(10);
+  expect(asked).toHaveLength(8);
+  expect(asked[0]).toContain("p9.png");
+  expect(pictures[9]?.dataUrl).toStartWith("data:image/png;base64,");
+  // A failed fetch and one over 4 MB keep only the src; the two oldest were never asked for.
+  expect(pictures[8]?.dataUrl).toBeUndefined();
+  expect(pictures[7]?.dataUrl).toBeUndefined();
+  expect(pictures[7]?.src).toBe("https://scontent.example/p7.png");
+  expect(pictures[0]?.dataUrl).toBeUndefined();
+  expect(pictures[1]?.dataUrl).toBeUndefined();
+  expect(pictures[2]?.dataUrl).toStartWith("data:image/png");
+});
+
+function fakeExec(window: ReturnType<typeof pageEnv>) {
+  const done: string[] = [];
+  const keys: string[] = [];
+  const box = window.document.querySelector('[role="textbox"]');
+  if (box === null) throw new Error("no composer");
+  for (const type of ["keydown", "keypress", "keyup"])
+    box.addEventListener(type, () => keys.push(type));
+  (
+    window.document as unknown as { execCommand: (c: string, u?: boolean, v?: string) => boolean }
+  ).execCommand = (command, _ui, value) => {
+    done.push(command);
+    if (command === "insertText") box.textContent = (box.textContent ?? "") + (value ?? "");
+    if (command === "insertLineBreak") box.textContent = `${box.textContent ?? ""}\n`;
+    return true;
+  };
+  return { done, keys, box };
+}
+
+test("draft fills the composer, focuses it, and never presses Enter", async () => {
+  const window = pageEnv(html("thread-en"));
+  const { done, keys, box } = fakeExec(window);
+  const result = await runCode(draftCode("On my way"), window);
+  expect(parseDraft(result)).toEqual({ filled: true, reason: "" });
+  expect(box.textContent).toBe("On my way");
+  expect(done).toEqual(["insertText"]);
+  expect(keys).toEqual([]);
+  expect(window.document.activeElement === box).toBe(true);
+});
+
+test("draft puts a line break between lines instead of a key press", async () => {
+  const window = pageEnv(html("thread-sv"), undefined, "sv");
+  const { done, keys } = fakeExec(window);
+  expect(parseDraft(await runCode(draftCode("Hej\nvi ses"), window))?.filled).toBe(true);
+  expect(done).toEqual(["insertText", "insertLineBreak", "insertText"]);
+  expect(keys).toEqual([]);
+});
+
+test("draft says not filled when there is no composer or the text did not land", async () => {
+  expect(await runCode(draftCode("hi"), pageEnv("<p>nothing</p>"))).toMatchObject({
+    filled: false,
+    reason: "no-composer",
+  });
+  const window = pageEnv(html("thread-en"));
+  (window.document as unknown as { execCommand: () => boolean }).execCommand = () => true;
+  expect(await runCode(draftCode("hi"), window)).toMatchObject({
+    filled: false,
+    reason: "not-in-box",
+  });
+});
+
+test("odd values in a result are repaired or dropped, never blank the list", () => {
+  const rows = parseThreads(
+    {
+      threads: [
+        null,
+        5,
+        { id: "" },
+        { id: 7, name: 3 },
+        { id: "7" },
+        { id: "8", name: "Ok", unread: "yes" },
+      ],
+    },
+    "inbox",
+  );
+  expect(rows?.map((r) => [r.id, r.name, r.unread])).toEqual([
+    ["7", "3", false],
+    ["8", "Ok", false],
+  ]);
+  expect(parseThreads({ nope: 1 }, "inbox")).toBeNull();
+  expect(
+    parseThread({ messages: [{ text: "hi", images: [null, { src: "" }, { src: "a" }] }, "x"] })
+      ?.messages,
+  ).toEqual([{ from: "Unknown", mine: false, at: "", text: "hi", images: [{ src: "a" }] }]);
+});

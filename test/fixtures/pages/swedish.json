@@ -1,0 +1,43 @@
+{
+  "probe": { "version": "2026-10-a", "state": "signed-in", "user": "Test Läsare", "lang": "sv" },
+  "threads": {
+    "version": "2026-10-a",
+    "threads": [
+      {
+        "id": "3001",
+        "e2ee": true,
+        "name": "Åsa Ödman",
+        "snippet": "Kan du titta på bokningssidan?",
+        "at": "14:02",
+        "unread": true,
+        "isGroup": false,
+        "folder": "inbox"
+      },
+      {
+        "id": "3002",
+        "e2ee": true,
+        "name": "Helgkompisar",
+        "snippet": "Du: vi ses klockan fem",
+        "at": "tis",
+        "unread": false,
+        "isGroup": true,
+        "folder": "inbox"
+      }
+    ]
+  },
+  "thread": {
+    "version": "2026-10-a",
+    "name": "Åsa Ödman",
+    "messages": [
+      {
+        "from": "Åsa Ödman",
+        "mine": false,
+        "at": "idag 14:02",
+        "text": "Kan du titta på bokningssidan?",
+        "images": []
+      },
+      { "from": "You", "mine": true, "at": "idag 14:03", "text": "Ja, strax", "images": [] }
+    ]
+  },
+  "draft": { "version": "2026-10-a", "filled": true, "reason": "" }
+}

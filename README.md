@@ -1,70 +1,88 @@
-# prifly-ext-template
+# prifly-ext-messenger
 
-A minimal prifly extension to start a plugin from: one MCP tool that uses a
-connected account, one launch board, one panel, and tests of each against a
-fake `api`.
+Your own Facebook Messenger in prifly. Pick a conversation under **New session → From a Messenger
+conversation…** and the session starts knowing the last messages and every picture in them. Sessions
+can list and read your chats with `mcp__prifly__messenger_threads` and `messenger_thread`, and draft a
+reply with `messenger_send`.
 
-## Start a plugin from it
+Everything happens in your own signed-in Facebook tab, through the prifly Helper (`api.helper`): no
+Meta app, no OAuth, no official API, no second login. Personal chats are end-to-end encrypted, so
+their text exists only in that page, and the plugin reads it there.
 
-1. Copy the folder to a repository of its own, beside your prifly checkout:
+## Needs
 
-   ```sh
-   cp -r ~/src/prifly/templates/prifly-ext-template ~/src/prifly-ext-<name>
-   cd ~/src/prifly-ext-<name> && git init -b main
-   ```
+- A paired **prifly Helper** with **user scripts switched on** (Settings → Browser Helper).
+- You signed in to Facebook in that browser. The chooser tells you when something is missing: one row
+  says "Set up the prifly Helper", "Switch on user scripts for the prifly Helper", "Sign in to
+  Messenger in your browser", "Messenger wants you to confirm it is you" or "Enter your Messenger PIN in
+  the browser". The last three bring the tab to the front. The plugin never answers a checkpoint or a PIN.
 
-2. Rename it: `id`, `name` and `description` in `prifly-extension.json`,
-   `name` in `package.json`, and the tool's `template_` prefix in
-   `whoami-tool.ts` (a tool name must be unique across every extension).
+## What it does
 
-3. Get the types. They come from `@prifly/extension-api`, prifly's
-   `packages/extension-api`. Until it is published, link it once per machine
-   from your prifly checkout, then install:
+- **The board:** Unread, Recent and, with `readRequests`, Message requests. A card opens the
+  conversation to read; its menu offers "Open in Messenger" and "Never start a session from this".
+  "Read again now" and "Show ignored conversations" are at the end.
+- **A session from a conversation:** the first prompt names who, gives the thread URL and the last 30
+  messages oldest first. The pictures go in with the prompt (twenty at most, png, jpeg, gif and webp) and
+  are saved under `<extension folder>/threads/<id>/`. The conversation stays on the session as a chip.
+- **Replies are never sent by a session.** `messenger_send` stores a draft and puts a chip "Reply to
+  <name>" on the calling session. Only your click on "Put this reply in Messenger" (which shows the full
+  text first) opens the thread and puts the text in the message box; **you press Enter yourself.** The
+  session is told whether the text is waiting in the box. "Discard" drops it.
 
-   ```sh
-   (cd ~/src/prifly/packages/extension-api && bun link)
-   bun install
-   ```
+## Footprint
 
-   Once it is on npm, replace `"link:@prifly/extension-api"` in
-   `package.json` with its version.
+Reads are person-sized. One reused background tab, never a second; all calls in one lane paced at 4 s
+apart (50 % jitter, 60 an hour). In the background it reads only the list of conversations (a probe,
+then the rail) every `pollMinutes` give or take 30 %, only while the Helper is connected with user
+scripts on; it backs off to 30 minutes after a checkpoint, a signed-out tab, a PIN prompt or two
+failures in a row. A conversation is read only when you open it, start a session from it or a tool asks
+for it, scrolling back with a pause of 0.6 to 1.4 s. Tools answer from a read under two minutes old
+without touching the browser. Meta's terms forbid automated access; the risk of using this on your own
+account is yours.
 
-4. Commit `bun.lock`. prifly installs a cloned extension's dependencies
-   itself, with `bun install --frozen-lockfile --production --ignore-scripts`,
-   when it clones it and when an update moves it: what the code imports at
-   run time goes under `dependencies`, tooling under `devDependencies`, and
-   the lock must match `package.json`. Install scripts (`postinstall` and the
-   like, yours and your dependencies') are never run, so pick dependencies
-   that work without them.
+## Settings
 
-5. Try it in prifly: link the folder into the extensions folder and enable it
-   in the Extensions dialog.
+| Setting | Default | |
+|---|---|---|
+| `pollMinutes` | 5 | How often the list is read in the background. 0: only when the chooser opens or a tool asks |
+| `readRequests` | off | Also read the Message requests folder (every third poll, and on "Read again now") |
 
-   ```sh
-   ln -s ~/src/prifly-ext-<name> ~/.local/share/prifly/extensions/<name>
-   ```
-
-   A linked extension is your own checkout: prifly never updates it or
-   installs into it.
-
-## Checks
-
-`bun test`, `bun run typecheck` and `bun run check` (biome: 500 lines per
-file, 120 per function, cognitive complexity 15, no `any`, no `!`).
-
-## What is where
+## Files
 
 | File | What it is |
 |---|---|
-| `prifly-extension.json` | The manifest: `connections` (the accounts it uses and why), a `launch`er and a `panel` |
-| `index.ts` | What prifly imports: `activate(api)` registers the tool; `choices`, `launch` and `panel` answer the launcher and the panel |
-| `whoami-tool.ts` | The MCP tool, `mcp__prifly__template_whoami`: calls Microsoft Graph through `api.connections.fetch`, so prifly holds the token |
-| `things.ts` | The board's items and the session a picked one starts |
-| `panel/` | The panel's page; it fetches `api/things`, answered by `panel` in `index.ts` |
-| `test/fake-api.ts` | A fake `api` that records what the extension shows, logs and registers, and a fake `api.connections` over a fake token endpoint — copy it as it is |
-| `test/index.test.ts` | Tests of the tool, the launcher and the panel against the fakes |
+| `prifly-extension.json` | The manifest: the Helper site and why, the launcher, the settings |
+| `index.ts` | What prifly imports: `activate`, `choices`, `open`, `launch`, `launched`, `action` |
+| `selectors.ts` | Every role, aria label, path and English / Swedish word the page code looks for |
+| `page-fns.ts` | The code that runs in the tab, as ordinary typed functions |
+| `page.ts` | `PAGE_VERSION` and the four code strings (`probeCode`, `threadsCode`, `threadCode`, `draftCode`) built from those functions with `fn.toString()` and JSON inputs |
+| `results.ts` | Tolerant parsers of what the page code returns |
+| `helper.ts` | The only module touching `api.helper`: status, the one tab, `run`, the pace |
+| `helper-types.ts` | The Helper's types, copied until `@prifly/extension-api` ships them |
+| `messenger.ts` | The core: reads, cache, poll loop and backoff |
+| `state.ts` | `state.json`: cached conversations, ignored, links to sessions, waiting drafts |
+| `problem.ts`, `board.ts` | The setup row, the launcher's glow and the board |
+| `launch.ts`, `format.ts` | Open, launch and launched; transcripts and pictures on disk |
+| `drafts.ts`, `chips.ts`, `actions.ts` | The reply drafts, the chips, and what the menus do |
+| `tools.ts` | The three MCP tools |
+| `prompt.md` | A paragraph added to every session's system prompt |
+| `docs/page-notes.md` | Which page selectors are guesses, and how to check each |
+| `test/` | `fake-api.ts`, `fake-helper.ts` (answers from `fixtures/pages/*.json`), `fake-clock.ts`, `page-env.ts` (happy-dom) and the tests |
 
-Import prifly's types with `import type`: they are erased, so the host never
-needs the package to run the extension. Everything added to the api after
-its first version is optional (`api.tools?.register`, `api.connections?.list`):
-call it that way, and the extension still loads on an older prifly.
+A change in Messenger's page is a change to `selectors.ts` (or `page-fns.ts`) and a new `PAGE_VERSION`:
+the code is sent into the tab as data, so the Helper never changes for it.
+
+## Checks
+
+`bun install`, `bun test`, `bun run typecheck` and `bun run check` (biome: 500 lines per file, 120 per
+function, cognitive complexity 15, no `any`, no `!`). The page functions are tested under happy-dom
+against invented HTML in `test/fixtures/html/`; nothing uses a real network or browser.
+
+## Try it in prifly
+
+```sh
+ln -s ~/src/prifly-ext-messenger ~/.local/share/prifly/extensions/messenger
+```
+
+Enable it in the Extensions dialog, pair the Helper, sign in to Facebook, then open the chooser.

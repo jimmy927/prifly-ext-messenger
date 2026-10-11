@@ -1,0 +1,118 @@
+/**
+ * What the page code returns, read tolerantly: it crosses a boundary, so one odd value is repaired
+ * or dropped, never allowed to blank the board. A result that is not even an object of the right
+ * shape reads as null, and the caller treats that as a failed read.
+ */
+
+export type ProbeState = "signed-in" | "signed-out" | "checkpoint" | "pin-needed";
+export type Probe = { state: ProbeState; user: string; lang: string };
+export type Folder = "inbox" | "requests";
+export type ThreadRow = {
+  id: string;
+  e2ee: boolean;
+  name: string;
+  snippet: string;
+  at: string;
+  unread: boolean;
+  isGroup: boolean;
+  folder: Folder;
+};
+export type PictureRef = { src: string; dataUrl?: string };
+export type Message = {
+  from: string;
+  mine: boolean;
+  at: string;
+  text: string;
+  images: PictureRef[];
+};
+export type ThreadRead = { name: string; messages: Message[] };
+export type DraftResult = { filled: boolean; reason: string };
+
+const STATES: readonly string[] = ["signed-in", "signed-out", "checkpoint", "pin-needed"];
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function text(value: unknown): string {
+  if (typeof value === "string") return value;
+  return typeof value === "number" ? String(value) : "";
+}
+
+export function parseProbe(value: unknown): Probe | null {
+  const found = record(value);
+  const state = text(found?.["state"]);
+  if (found === null || !STATES.includes(state)) return null;
+  return { state: state as ProbeState, user: text(found["user"]), lang: text(found["lang"]) };
+}
+
+export function parseRow(value: unknown, folder: Folder): ThreadRow | null {
+  const found = record(value);
+  const id = text(found?.["id"]);
+  if (found === null || id === "") return null;
+  return {
+    id,
+    e2ee: found["e2ee"] === true,
+    name: text(found["name"]) || "Unnamed conversation",
+    snippet: text(found["snippet"]),
+    at: text(found["at"]),
+    unread: found["unread"] === true,
+    isGroup: found["isGroup"] === true,
+    folder,
+  };
+}
+
+/** The rows of a threads result, every one stamped with the folder that was read. */
+export function parseThreads(value: unknown, folder: Folder): ThreadRow[] | null {
+  const list = record(value)?.["threads"];
+  if (!Array.isArray(list)) return null;
+  const seen = new Set<string>();
+  const rows: ThreadRow[] = [];
+  for (const item of list) {
+    const row = parseRow(item, folder);
+    if (row === null || seen.has(row.id)) continue;
+    seen.add(row.id);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function parsePicture(value: unknown): PictureRef | null {
+  const found = record(value);
+  const src = text(found?.["src"]);
+  const dataUrl = text(found?.["dataUrl"]);
+  if (found === null || (src === "" && dataUrl === "")) return null;
+  return dataUrl.startsWith("data:") ? { src, dataUrl } : { src };
+}
+
+function parseMessage(value: unknown): Message | null {
+  const found = record(value);
+  if (found === null) return null;
+  const images = Array.isArray(found["images"])
+    ? found["images"].flatMap((i) => parsePicture(i) ?? [])
+    : [];
+  const body = text(found["text"]);
+  if (body === "" && images.length === 0) return null;
+  return {
+    from: text(found["from"]) || "Unknown",
+    mine: found["mine"] === true,
+    at: text(found["at"]),
+    text: body,
+    images,
+  };
+}
+
+export function parseThread(value: unknown): ThreadRead | null {
+  const found = record(value);
+  const list = found?.["messages"];
+  if (found === null || !Array.isArray(list)) return null;
+  return { name: text(found["name"]), messages: list.flatMap((m) => parseMessage(m) ?? []) };
+}
+
+export function parseDraft(value: unknown): DraftResult | null {
+  const found = record(value);
+  if (found === null || typeof found["filled"] !== "boolean") return null;
+  return { filled: found["filled"], reason: text(found["reason"]) };
+}
