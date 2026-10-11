@@ -46,9 +46,22 @@ to check each one.
 
 ## Plugin-level assumptions about the Helper
 
-- `tab(url, { match: "prefix", reuse: true })` points the one existing tab at `url` (or opens one),
-  so `run` on its `tabId` sees that page. If `reuse` does not navigate, reading a thread needs the page
-  code to navigate itself (click the rail link), and `threadCode` would then take the id.
+- `tab` only FINDS an open tab matching the URL by `match`, else creates one; it never navigates. So
+  the plugin asks for `https://www.facebook.com/messages/` with `match: "prefix"` and nothing else (one
+  tab, never one per thread), keeps its `tabId`, and the code strings navigate themselves (`pageGoTo`):
+  nothing if `location.pathname` is already the page, else a click on the rail's link (the single-page
+  navigation a person would make), else `location.assign(url)` answered at once as
+  `{navigated: "reload"}`, on which `helper.ts` runs the same code once more with `waitFor`. Then the
+  code polls (200 ms, up to 10 s) until the path matches and the message area (read) or composer
+  (fill) is present. Live checks: that a click on the rail link navigates in-page (the anchors may need
+  a real `MouseEvent`), that the rail has a link for a conversation outside the first 40, and that the
+  inbox has a link `a[href="/messages/"]` and the requests folder `a[href="/messages/requests"]`.
+- A fill refuses to type unless the path is the thread's at that moment (`wrong-thread`), and the
+  tab call and the code of a fill run as one turn (`helper.sequence`), so a poll cannot move the tab
+  between them.
+- `helper.sites` is only `https://www.facebook.com/messages/*`. A signed-out or checkpoint redirect lands
+  on `/login/` or `/checkpoint/`, outside it, so the probe may be refused instead of reporting
+  `signed-out` / `checkpoint`. Check live; widen `sites` if so.
 - `run(..., { waitFor: { selector } })` waits for the selector before the code runs, and a thread page
   is ready once a message row exists.
 - Pace: 4 s between commands, 50 % jitter, 60 commands an hour. A poll is two commands (three with

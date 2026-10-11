@@ -6,9 +6,8 @@
  */
 
 import type { ExtensionApi } from "@prifly/extension-api";
-import { threadUrl } from "./format";
-import type { FailKind, Helper, RunOptions } from "./helper";
-import { draftCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "./page";
+import type { Calls, FailKind, Helper, RunOptions } from "./helper";
+import { draftCode, openCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "./page";
 import { type Problem, problemOf, whyNot } from "./problem";
 import {
   type DraftResult,
@@ -21,7 +20,7 @@ import {
   type ThreadRead,
   type ThreadRow,
 } from "./results";
-import { BASE_URL, REQUESTS_URL, SELECTORS } from "./selectors";
+import { SELECTORS } from "./selectors";
 import { type State, saveState } from "./state";
 
 export type Clock = { now(): number; timer(fn: () => void, ms: number): () => void };
@@ -191,7 +190,7 @@ export class Messenger {
   }
 
   private async readInbox(withRequests: boolean): Promise<void> {
-    const probe = await this.call(probeCode(), parseProbe, { url: BASE_URL, retry: "safe" });
+    const probe = await this.call(probeCode(), parseProbe, { retry: "safe" });
     if (!probe.ok) return this.fail(probe.kind, probe.message);
     this.access = probe.value.state;
     if (probe.value.state !== "signed-in") {
@@ -200,11 +199,11 @@ export class Messenger {
       this.backedOff = true;
       return;
     }
-    const inbox = await this.threadsOf("inbox", BASE_URL);
+    const inbox = await this.threadsOf("inbox");
     if (!inbox.ok) return this.fail(inbox.kind, inbox.message);
     let requests = this.state.threads.filter((row) => row.folder === "requests");
     if (this.readRequests() && withRequests) {
-      const asked = await this.threadsOf("requests", REQUESTS_URL);
+      const asked = await this.threadsOf("requests");
       if (asked.ok) requests = asked.value;
     }
     this.state.threads = [...inbox.value, ...requests];
@@ -215,9 +214,8 @@ export class Messenger {
     await saveState(this.api.folder, this.state);
   }
 
-  private threadsOf(folder: Folder, url: string): Promise<Read<ThreadRow[]>> {
+  private threadsOf(folder: Folder): Promise<Read<ThreadRow[]>> {
     return this.call(threadsCode(LIST_LIMIT, folder), (v) => parseThreads(v, folder), {
-      url,
       waitFor: SELECTORS.threadLink,
       retry: "safe",
     });
@@ -227,12 +225,12 @@ export class Messenger {
     code: string,
     parse: (value: unknown) => T | null,
     options: RunOptions,
+    via: Calls = this.helper,
   ): Promise<Read<T>> {
-    const out = await this.helper.run(code, options);
+    const out = await via.run(code, options);
     if (!out.ok) return out;
     const value = parse(out.value);
     if (value !== null) return { ok: true, value };
-    this.helper.forgetTab();
     return {
       ok: false,
       kind: "other",
@@ -264,10 +262,8 @@ export class Messenger {
   /** The thread's page, read in the one tab: the last `max` messages, pictures inside. */
   async readThread(id: string, max: number): Promise<ThreadRead> {
     this.mustBeReady();
-    const url = threadUrl(id, this.row(id)?.e2ee ?? false);
-    const read = await this.call(threadCode(max), parseThread, {
-      url,
-      waitFor: SELECTORS.messageArea,
+    const read = await this.call(threadCode(max, id, this.e2ee(id)), parseThread, {
+      reloadWaitFor: SELECTORS.messageArea,
       retry: "safe",
       timeoutMs: 120_000,
     });
@@ -278,22 +274,38 @@ export class Messenger {
   /** Puts the text in the composer of the thread's tab, which is brought to the front. */
   async fillComposer(id: string, text: string): Promise<DraftResult> {
     this.mustBeReady();
-    const url = threadUrl(id, this.row(id)?.e2ee ?? false);
-    const tab = await this.helper.ensureTab({ url, active: true });
-    if (!tab.ok) return { filled: false, reason: tab.message };
-    const done = await this.call(draftCode(text), parseDraft, {
-      url,
-      waitFor: SELECTORS.composer,
-      retry: "never",
+    // The tab call and the code that follows it are one turn: nothing else moves the tab between.
+    return await this.helper.sequence(async (calls) => {
+      const tab = await calls.ensureTab({ active: true });
+      if (!tab.ok) return { filled: false, reason: tab.message };
+      const done = await this.call(
+        draftCode(text, id, this.e2ee(id)),
+        parseDraft,
+        { reloadWaitFor: SELECTORS.composer, retry: "never" },
+        calls,
+      );
+      return done.ok ? done.value : { filled: false, reason: done.message };
     });
-    return done.ok ? done.value : { filled: false, reason: done.message };
   }
 
-  /** Brings the Messenger tab to the front, at the thread when one is named. */
+  /** Whether the conversation is end-to-end encrypted, as far as the last read knows. */
+  private e2ee(id: string): boolean {
+    return this.row(id)?.e2ee ?? false;
+  }
+
+  /** Brings the Messenger tab to the front, and to the thread when one is named. */
   async openTab(id?: string): Promise<string> {
-    const url = id === undefined ? BASE_URL : threadUrl(id, this.row(id)?.e2ee ?? false);
-    const tab = await this.helper.ensureTab({ url, active: true });
-    return tab.ok ? "Messenger is open in your browser." : `Could not open the tab: ${tab.message}`;
+    const said = await this.helper.sequence(async (calls) => {
+      const tab = await calls.ensureTab({ active: true });
+      if (!tab.ok || id === undefined) return tab;
+      return await calls.run(openCode(id, this.e2ee(id)), {
+        reloadWaitFor: SELECTORS.messageArea,
+        retry: "safe",
+      });
+    });
+    return said.ok
+      ? "Messenger is open in your browser."
+      : `Could not open the tab: ${said.message}`;
   }
 
   knows(sessionId: string): boolean {

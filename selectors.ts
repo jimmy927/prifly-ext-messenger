@@ -87,6 +87,8 @@ export const LIMITS = {
   /** The pause between scrolls back, in ms, a person's. */
   pauseMin: 600,
   pauseMax: 1400,
+  /** Polls of 200 ms for a page to arrive after a click: 10 s. */
+  navTries: 50,
   /** Scrolls back at most, whatever the thread. */
   maxScrolls: 25,
 };

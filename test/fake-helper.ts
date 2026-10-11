@@ -40,6 +40,10 @@ export type FakeHelper = {
   setStatus(next: Partial<ExtensionHelperStatus>): void;
   /** Replaces the answer for one kind of code: `probe`, `threads`, `threadsRequests`, `thread`, `draft`. */
   answer(kind: string, value: unknown): void;
+  /** The next `run` of this kind answers this, then the recorded answer again. */
+  answerOnce(kind: string, value: unknown): void;
+  /** Awaited inside every `tab` call, after it is recorded: lets a test act between the tab and the run. */
+  onTab(hook: () => Promise<void>): void;
   /** The next `run` rejects with a HelperError of this kind. */
   failNext(kind: string): void;
   /** The next `run` resolves `{state: "unknown"}`: the browser's answer was lost. */
@@ -75,6 +79,8 @@ export function fakeHelper(
   let handler: ((status: ExtensionHelperStatus) => void) | undefined;
   let failure: string | null = null;
   let lose = false;
+  let tabHook: (() => Promise<void>) | undefined;
+  const once: Record<string, unknown[]> = {};
   let url = "";
   const fake: FakeHelper = {
     status: { ...CONNECTED, ...status },
@@ -87,6 +93,12 @@ export function fakeHelper(
     },
     failNext: (kind) => {
       failure = kind;
+    },
+    answerOnce: (kind, value) => {
+      once[kind] = [...(once[kind] ?? []), value];
+    },
+    onTab: (hook) => {
+      tabHook = hook;
     },
     loseNext: () => {
       lose = true;
@@ -115,6 +127,7 @@ export function fakeHelper(
           active: options.active === true,
           options: { ...options },
         });
+        await tabHook?.();
         return {
           tabId: 7,
           url: target,
@@ -133,7 +146,10 @@ export function fakeHelper(
           lose = false;
           return { state: "unknown", commandId: "c1" };
         }
-        const key = kind === "threads" && url.includes("requests") ? "threadsRequests" : kind;
+        const key =
+          kind === "threads" && code.includes('"folder":"requests"') ? "threadsRequests" : kind;
+        const queued = once[key]?.shift();
+        if (queued !== undefined) return { value: queued };
         if (!(key in answers))
           throw new HelperError("script", `No recorded page result for ${key}`);
         return { value: answers[key] };

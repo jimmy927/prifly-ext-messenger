@@ -4,6 +4,7 @@ import { parseDraft, parseProbe, parseThread, parseThreads } from "../results";
 import { html, pageEnv, runCode } from "./page-env";
 
 const NO_PAUSE = { min: 0, max: 0 };
+const T = "https://www.facebook.com/messages/e2ee/t/1001/";
 
 async function probe(body: string, url?: string) {
   return await runCode(probeCode(), pageEnv(body, url));
@@ -100,7 +101,10 @@ test("threads parse the Swedish rail with the same table", async () => {
 });
 
 test("threads stop at the limit and carry the folder they were asked for", async () => {
-  const result = await runCode(threadsCode(2, "requests"), pageEnv(html("rail-en")));
+  const result = await runCode(
+    threadsCode(2, "requests"),
+    pageEnv(html("rail-en"), "https://www.facebook.com/messages/requests/"),
+  );
   const rows = parseThreads(result, "requests");
   expect(rows?.map((row) => row.id)).toEqual(["1001", "1002"]);
   expect(
@@ -109,7 +113,10 @@ test("threads stop at the limit and carry the folder they were asked for", async
 });
 
 test("a thread's messages come back oldest first with sender, side, time and pictures", async () => {
-  const result = await runCode(threadCode(60, NO_PAUSE), pageEnv(html("thread-en")));
+  const result = await runCode(
+    threadCode(60, "1001", true, NO_PAUSE),
+    pageEnv(html("thread-en"), T),
+  );
   const read = parseThread(result);
   expect(read?.name).toBe("Ada Lovelace");
   expect(read?.messages).toEqual([
@@ -134,7 +141,7 @@ test("a thread's messages come back oldest first with sender, side, time and pic
 
 test("a Swedish thread reads as one with the 'Du skickade' side marker", async () => {
   const read = parseThread(
-    await runCode(threadCode(60, NO_PAUSE), pageEnv(html("thread-sv"), undefined, "sv")),
+    await runCode(threadCode(60, "1001", true, NO_PAUSE), pageEnv(html("thread-sv"), T, "sv")),
   );
   expect(read?.messages.map((m) => [m.from, m.mine, m.text])).toEqual([
     ["Åsa Ödman", false, "Kan du titta på bokningssidan?"],
@@ -143,7 +150,7 @@ test("a Swedish thread reads as one with the 'Du skickade' side marker", async (
 });
 
 test("the pause between scrolls is a person's by default and the code is a plain async function", () => {
-  const code = threadCode(60);
+  const code = threadCode(60, "1001", true);
   expect(code).toContain('"pauseMin":600');
   expect(code).toContain('"pauseMax":1400');
   expect(code.startsWith(`/* messenger:thread ${PAGE_VERSION} */`)).toBe(true);
@@ -157,6 +164,7 @@ function row(n: number): string {
 test("a thread is scrolled back until max messages, and not past what exists", async () => {
   const window = pageEnv(
     `<div role="main"><h1>Ada</h1><div role="grid">${row(9)}${row(10)}</div></div>`,
+    T,
   );
   const grid = window.document.querySelector('[role="grid"]');
   if (grid === null) throw new Error("no grid");
@@ -171,7 +179,7 @@ test("a thread is scrolled back until max messages, and not past what exists", a
       grid.innerHTML = Array.from({ length: 11 - first }, (_, i) => row(first + i)).join("");
     },
   });
-  const wanted = parseThread(await runCode(threadCode(5, NO_PAUSE), window));
+  const wanted = parseThread(await runCode(threadCode(5, "1001", true, NO_PAUSE), window));
   expect(wanted?.messages.map((m) => m.text)).toEqual([
     "message 6",
     "message 7",
@@ -181,7 +189,7 @@ test("a thread is scrolled back until max messages, and not past what exists", a
   ]);
   expect(scrolls).toBe(2);
 
-  const all = parseThread(await runCode(threadCode(100, NO_PAUSE), window));
+  const all = parseThread(await runCode(threadCode(100, "1001", true, NO_PAUSE), window));
   expect(all?.messages).toHaveLength(10);
   expect(all?.messages[0]?.text).toBe("message 1");
 });
@@ -195,6 +203,7 @@ test("pictures become data URLs in the page: at most 8, newest first, the src ke
   ).join("");
   const window = pageEnv(
     `<div role="main"><h1>Ada</h1><div role="grid"><div role="row"><div dir="auto">ten pictures</div>${images}</div></div></div>`,
+    T,
   );
   const asked: string[] = [];
   const fetchFake: FetchFake = async (src) => {
@@ -208,7 +217,7 @@ test("pictures become data URLs in the page: at most 8, newest first, the src ke
     return { blob: async () => new window.Blob(["png"], { type: "image/png" }) as unknown as Blob };
   };
   (window as unknown as { fetch: FetchFake }).fetch = fetchFake;
-  const read = parseThread(await runCode(threadCode(10, NO_PAUSE), window));
+  const read = parseThread(await runCode(threadCode(10, "1001", true, NO_PAUSE), window));
   const pictures = read?.messages[0]?.images ?? [];
   expect(pictures).toHaveLength(10);
   expect(asked).toHaveLength(8);
@@ -242,9 +251,9 @@ function fakeExec(window: ReturnType<typeof pageEnv>) {
 }
 
 test("draft fills the composer, focuses it, and never presses Enter", async () => {
-  const window = pageEnv(html("thread-en"));
+  const window = pageEnv(html("thread-en"), T);
   const { done, keys, box } = fakeExec(window);
-  const result = await runCode(draftCode("On my way"), window);
+  const result = await runCode(draftCode("On my way", "1001", true), window);
   expect(parseDraft(result)).toEqual({ filled: true, reason: "" });
   expect(box.textContent).toBe("On my way");
   expect(done).toEqual(["insertText"]);
@@ -253,21 +262,25 @@ test("draft fills the composer, focuses it, and never presses Enter", async () =
 });
 
 test("draft puts a line break between lines instead of a key press", async () => {
-  const window = pageEnv(html("thread-sv"), undefined, "sv");
+  const window = pageEnv(html("thread-sv"), T, "sv");
   const { done, keys } = fakeExec(window);
-  expect(parseDraft(await runCode(draftCode("Hej\nvi ses"), window))?.filled).toBe(true);
+  expect(parseDraft(await runCode(draftCode("Hej\nvi ses", "1001", true), window))?.filled).toBe(
+    true,
+  );
   expect(done).toEqual(["insertText", "insertLineBreak", "insertText"]);
   expect(keys).toEqual([]);
 });
 
 test("draft says not filled when there is no composer or the text did not land", async () => {
-  expect(await runCode(draftCode("hi"), pageEnv("<p>nothing</p>"))).toMatchObject({
+  expect(
+    await runCode(draftCode("hi", "1001", true, 1), pageEnv("<p>nothing</p>", T)),
+  ).toMatchObject({
     filled: false,
     reason: "no-composer",
   });
-  const window = pageEnv(html("thread-en"));
+  const window = pageEnv(html("thread-en"), T);
   (window.document as unknown as { execCommand: () => boolean }).execCommand = () => true;
-  expect(await runCode(draftCode("hi"), window)).toMatchObject({
+  expect(await runCode(draftCode("hi", "1001", true), window)).toMatchObject({
     filled: false,
     reason: "not-in-box",
   });
@@ -296,4 +309,99 @@ test("odd values in a result are repaired or dropped, never blank the list", () 
     parseThread({ messages: [{ text: "hi", images: [null, { src: "" }, { src: "a" }] }, "x"] })
       ?.messages,
   ).toEqual([{ from: "Unknown", mine: false, at: "", text: "hi", images: [{ src: "a" }] }]);
+});
+
+type Spied = ReturnType<typeof pageEnv> & { assigned: string[] };
+
+/** A page at `url` whose full loads are recorded instead of happening. */
+function spied(body: string, url: string): Spied {
+  const window = pageEnv(body, url) as Spied;
+  window.assigned = [];
+  (window.location as unknown as { assign: (to: string) => void }).assign = (to) => {
+    window.assigned.push(to);
+  };
+  return window;
+}
+
+/** Clicking the rail link is a single-page navigation: the address changes and the thread appears. */
+function spaClick(window: Spied) {
+  const link = window.document.querySelector('a[href="/messages/e2ee/t/1001/"]');
+  if (link === null) throw new Error("no rail link");
+  link.addEventListener("click", () => {
+    window.history.pushState({}, "", "/messages/e2ee/t/1001/");
+    window.document.body.innerHTML = html("thread-en");
+  });
+}
+
+test("a thread read from another page clicks the rail's link: no reload, no new tab", async () => {
+  const window = spied(html("rail-en"), "https://www.facebook.com/messages/");
+  spaClick(window);
+  const read = parseThread(await runCode(threadCode(60, "1001", true, NO_PAUSE), window));
+  expect(read?.messages.map((m) => m.text)).toEqual([
+    "Can you look at the booking page?",
+    "Sure, one minute",
+    "Here is the error",
+  ]);
+  expect(window.assigned).toEqual([]);
+});
+
+test("with no rail link the code starts a full load and answers reload at once", async () => {
+  const window = spied("<p>start page</p>", "https://www.facebook.com/messages/");
+  const result = await runCode(threadCode(60, "1001", true, NO_PAUSE), window);
+  expect(result).toEqual({ version: PAGE_VERSION, navigated: "reload" });
+  expect(window.assigned).toEqual(["https://www.facebook.com/messages/e2ee/t/1001"]);
+});
+
+test("already on the thread: nothing is clicked or loaded", async () => {
+  const window = spied(html("thread-en"), T);
+  const read = parseThread(await runCode(threadCode(60, "1001", true, NO_PAUSE), window));
+  expect(read?.messages).toHaveLength(3);
+  expect(window.assigned).toEqual([]);
+});
+
+test("a draft from another page goes to the thread first, then fills", async () => {
+  const window = spied(html("rail-en"), "https://www.facebook.com/messages/");
+  spaClick(window);
+  const { done, box: _ } = (() => {
+    // The composer appears with the thread; record what is inserted into it.
+    const done: string[] = [];
+    (
+      window.document as unknown as { execCommand: (c: string, u?: boolean, v?: string) => boolean }
+    ).execCommand = (c, _u, v) => {
+      done.push(c);
+      const composer = window.document.querySelector('[role="textbox"]');
+      if (composer !== null && c === "insertText") composer.textContent = v ?? "";
+      return true;
+    };
+    return { done, box: null };
+  })();
+  const result = await runCode(draftCode("On my way", "1001", true), window);
+  expect(parseDraft(result)).toEqual({ filled: true, reason: "" });
+  expect(done).toEqual(["insertText"]);
+  expect(window.assigned).toEqual([]);
+});
+
+test("a draft never types into another conversation's box: it leaves for the right thread", async () => {
+  const body = '<div role="main"><div role="textbox" contenteditable="true"></div></div>';
+  const window = spied(body, "https://www.facebook.com/messages/e2ee/t/9999/");
+  const typed: string[] = [];
+  (window.document as unknown as { execCommand: (c: string) => boolean }).execCommand = (c) => {
+    typed.push(c);
+    return true;
+  };
+  const result = await runCode(draftCode("secret", "1001", true), window);
+  expect(result).toEqual({ version: PAGE_VERSION, navigated: "reload" });
+  expect(typed).toEqual([]);
+  expect(window.assigned).toEqual(["https://www.facebook.com/messages/e2ee/t/1001"]);
+});
+
+test("the inbox read from the requests page clicks back to the list", async () => {
+  const body = `<a href="/messages/">Chats</a>${html("rail-en")}`;
+  const window = spied(body, "https://www.facebook.com/messages/requests/");
+  window.document.querySelector('a[href="/messages/"]')?.addEventListener("click", () => {
+    window.history.pushState({}, "", "/messages/");
+  });
+  const rows = parseThreads(await runCode(threadsCode(30), window), "inbox");
+  expect(rows).toHaveLength(4);
+  expect(window.assigned).toEqual([]);
 });

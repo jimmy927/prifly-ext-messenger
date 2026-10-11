@@ -99,8 +99,10 @@ test("launched links the session; it gets a chip with the name, the link and Unl
   await module.action?.("conv:1001", "open");
   expect(h.helper.tabs().at(-1)).toMatchObject({
     active: true,
-    url: "https://www.facebook.com/messages/e2ee/t/1001",
+    url: "https://www.facebook.com/messages/",
   });
+  // Then the tab is moved to the thread by code in the page, not by another tab.
+  expect(h.helper.runs("open").at(-1)?.code).toContain("/messages/e2ee/t/1001");
 
   await module.action?.("conv:1001", chip?.actions?.[1]?.id ?? "");
   expect(h.api.shown.at(-1)?.bySession[SESSION.id]).toBeUndefined();

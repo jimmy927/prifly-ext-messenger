@@ -28,7 +28,22 @@ export type PageThread = {
   isGroup: boolean;
   folder: string;
 };
+/** Where a page function must be, how to get there by clicking, and what proves it arrived. */
+export type Nav = {
+  /** Regular expression sources; one matching `location.pathname` means already there. */
+  here: string[];
+  /** Pathnames (no trailing slash) of rail links whose click gets there as a person would. */
+  links: string[];
+  /** Last resort: a full page load. */
+  url: string;
+  /** What must be on the page before the work starts. */
+  selector: string;
+  /** Polls of 200 ms before giving up. */
+  tries: number;
+};
+
 export type ThreadArgs = {
+  nav: Nav;
   version: string;
   max: number;
   pauseMin: number;
@@ -124,12 +139,51 @@ export function pageThreadOf(link: Element, t: Table, folder: string): PageThrea
   };
 }
 
+/** Whether the page is at one of the paths. */
+export function pageAt(doc: Document, here: string[]): boolean {
+  const path = doc.location?.pathname ?? "";
+  return here.some((source) => new RegExp(source).test(path));
+}
+
+/** Gets to the page: nothing if there, else a click on the rail's link, else a full load. */
+export function pageGoTo(doc: Document, nav: Nav): string {
+  if (pageAt(doc, nav.here)) return "here";
+  const link = Array.from(doc.querySelectorAll("a[href]")).find((a) => {
+    const path = new URL(a.getAttribute("href") ?? "", doc.location.href).pathname.replace(
+      /\/$/,
+      "",
+    );
+    return nav.links.includes(path);
+  });
+  if (link !== undefined) {
+    (link as HTMLElement).click();
+    return "clicked";
+  }
+  doc.defaultView?.location.assign(nav.url);
+  return "reload";
+}
+
+/** "ok" once at the page with its element in, "reload" when a full load was started, else "timeout". */
+export async function pageNavigate(doc: Document, win: Window, nav: Nav): Promise<string> {
+  if (pageGoTo(doc, nav) === "reload") return "reload";
+  for (let i = 0; i < nav.tries; i++) {
+    if (pageAt(doc, nav.here) && doc.querySelector(nav.selector) !== null) return "ok";
+    await new Promise((done) => win.setTimeout(done, 200));
+  }
+  return "timeout";
+}
+
 /** threads: the conversations of the left rail, no more than `limit`, no scrolling. */
-export function pageThreads(
+export async function pageThreads(
   doc: Document,
   t: Table,
-  a: { version: string; limit: number; folder: string },
+  a: { version: string; limit: number; folder: string; nav: Nav },
 ) {
+  const win = doc.defaultView;
+  if (win === null) return { version: a.version, error: "no window" };
+  const arrived = await pageNavigate(doc, win, a.nav);
+  if (arrived === "reload") return { version: a.version, navigated: "reload" };
+  if (arrived !== "ok") return { version: a.version, error: arrived };
   const threads: PageThread[] = [];
   const seen = new Set<string>();
   for (const link of Array.from(doc.querySelectorAll(t.threadLink))) {
@@ -271,7 +325,10 @@ export async function pageEmbed(
 /** thread: the open conversation's last `max` messages, with the newest pictures inside. */
 export async function pageThread(doc: Document, t: Table, a: ThreadArgs) {
   const win = doc.defaultView as (Window & typeof globalThis) | null;
-  if (win === null) return { version: a.version, messages: [], name: "", error: "no window" };
+  if (win === null) return { version: a.version, error: "no window" };
+  const arrived = await pageNavigate(doc, win, a.nav);
+  if (arrived === "reload") return { version: a.version, navigated: "reload" };
+  if (arrived !== "ok") return { version: a.version, error: arrived };
   const messages = await pageGather(doc, win, t, a);
   await pageEmbed(win, messages, a);
   const name = doc.querySelector(t.threadTitle)?.textContent?.trim() ?? "";
@@ -293,7 +350,19 @@ export function pageCaretAtEnd(doc: Document, box: HTMLElement): void {
 }
 
 /** draft: the text into the composer, line by line; Enter is never pressed. */
-export function pageDraft(doc: Document, t: Table, a: { version: string; text: string }) {
+export async function pageDraft(
+  doc: Document,
+  t: Table,
+  a: { version: string; text: string; nav: Nav },
+) {
+  const win = doc.defaultView;
+  if (win === null) return { version: a.version, filled: false, reason: "no-window" };
+  const arrived = await pageNavigate(doc, win, a.nav);
+  if (arrived === "reload") return { version: a.version, navigated: "reload" };
+  // Never type into a box of another conversation: the page must be at the thread right now.
+  if (arrived !== "ok") return { version: a.version, filled: false, reason: "no-composer" };
+  if (!pageAt(doc, a.nav.here))
+    return { version: a.version, filled: false, reason: "wrong-thread" };
   const boxes = Array.from(doc.querySelectorAll<HTMLElement>(t.composer));
   const box = boxes.find((b) => b.closest(t.main) !== null) ?? boxes.at(-1);
   if (box === undefined) return { version: a.version, filled: false, reason: "no-composer" };
@@ -307,4 +376,13 @@ export function pageDraft(doc: Document, t: Table, a: { version: string; text: s
   const head = (a.text.split("\n")[0] ?? "").trim().slice(0, 20);
   const filled = ok && (box.textContent ?? "").includes(head);
   return { version: a.version, filled, reason: filled ? "" : "not-in-box" };
+}
+
+/** open: only gets the tab to the thread; no reading, no typing. */
+export async function pageOpen(doc: Document, _t: Table, a: { version: string; nav: Nav }) {
+  const win = doc.defaultView;
+  if (win === null) return { version: a.version, error: "no window" };
+  const arrived = await pageNavigate(doc, win, a.nav);
+  if (arrived === "reload") return { version: a.version, navigated: "reload" };
+  return { version: a.version, opened: arrived === "ok" };
 }

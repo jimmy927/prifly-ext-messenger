@@ -50,5 +50,6 @@
       }
     ]
   },
+  "open": { "version": "2026-10-a", "opened": true },
   "draft": { "version": "2026-10-a", "filled": true, "reason": "" }
 }

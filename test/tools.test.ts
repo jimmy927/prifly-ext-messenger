@@ -113,15 +113,27 @@ test("messenger_thread runs on the thread's own page, with a wait for the messag
   expect(run?.options).toMatchObject({
     retry: "safe",
     site: "facebook.com",
-    waitFor: { selector: '[role="main"] [role="row"]' },
   });
-  expect(
-    h.helper.tabs().some((t) => t.url === "https://www.facebook.com/messages/e2ee/t/1001"),
-  ).toBe(true);
-  // A group (not end-to-end) thread uses the plain path.
+  // The code itself goes to the thread: its path (end-to-end here) and rail link are inside it.
+  expect(run?.code).toContain("/messages/e2ee/t/1001");
+  // A group (not end-to-end) thread uses the plain path; neither opens another tab.
   h.helper.answer("thread", { messages: [{ from: "Grace", text: "hi" }] });
   await h.api.callTool("messenger_thread", { id: "1002" });
-  expect(h.helper.tabs().at(-1)?.url).toBe("https://www.facebook.com/messages/t/1002");
+  expect(h.helper.runs("thread")[1]?.code).toContain(
+    '"url":"https://www.facebook.com/messages/t/1002"',
+  );
+  expect(h.helper.tabs().map((t) => t.url)).toEqual(["https://www.facebook.com/messages/"]);
+});
+
+test("a thread read that needs a page load is run again, still in the one tab", async () => {
+  h = await start({ pages: ["signed-in", "e2ee-thread"] });
+  h.helper.answerOnce("thread", { version: "2026-10-a", navigated: "reload" });
+  const out = await h.api.callTool("messenger_thread", { id: "1001" });
+  expect(out).toContain("Can you look at the booking page?");
+  const runs = h.helper.runs("thread");
+  expect(runs).toHaveLength(2);
+  expect(runs[1]?.options).toMatchObject({ waitFor: { selector: '[role="main"] [role="row"]' } });
+  expect(h.helper.tabs()).toHaveLength(1);
 });
 
 test("messenger_thread refuses bad arguments and reports a page it could not read", async () => {
@@ -178,16 +190,15 @@ test("approving a draft opens the thread in front, fills the composer, and tells
   expect(done).toContain("Press Enter in Messenger");
 
   const front = h.helper.tabs().at(-1);
-  expect(front).toMatchObject({
-    url: "https://www.facebook.com/messages/e2ee/t/1001",
-    active: true,
-  });
+  // The same tab, brought to the front; the draft code goes to the thread by itself.
+  expect(front).toMatchObject({ url: "https://www.facebook.com/messages/", active: true });
+  expect(h.helper.tabs().every((t) => t.url === "https://www.facebook.com/messages/")).toBe(true);
   const draft = h.helper.runs("draft");
   expect(draft).toHaveLength(1);
   expect(draft[0]?.options).toMatchObject({
     retry: "never",
-    waitFor: { selector: '[role="textbox"][contenteditable="true"]' },
   });
+  expect(draft[0]?.code).toContain("/messages/e2ee/t/1001");
   expect(draft[0]?.code).toContain('"text":"On my way"');
   // The code that went in has no way to press Enter.
   expect(draft[0]?.code).not.toMatch(/KeyboardEvent|keydown|dispatchEvent/);
@@ -230,4 +241,29 @@ test("discarding drops the draft and the chip, tells the session, and touches no
   expect(h.helper.runs()).toHaveLength(runsBefore);
   expect(h.helper.runs("draft")).toEqual([]);
   await expect(module.action?.(key, "fill")).rejects.toThrow("no longer waiting");
+});
+
+test("a read that starts between the fill's tab call and its code waits its turn", async () => {
+  h = await start({ settings: { pollMinutes: 0, readRequests: false } });
+  await h.api.callTool("messenger_threads", {});
+  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
+  const key = chips()[0]?.key ?? "";
+  const probes = h.helper.runs("probe").length;
+  let during = -1;
+  h.helper.onTab(async () => {
+    // Inside the fill, after its tab call: another flow wants the tab.
+    h?.helper.onTab(async () => undefined);
+    void h?.messenger.refresh(true);
+    await new Promise((r) => setImmediate(r));
+    during = h?.helper.runs("probe").length ?? -1;
+  });
+  await module.action?.(key, "fill");
+  await h.settle();
+  expect(during).toBe(probes);
+  expect(
+    h.helper
+      .runs()
+      .map((r) => r.kind)
+      .slice(-3),
+  ).toEqual(["draft", "probe", "threads"]);
 });

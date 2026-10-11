@@ -6,19 +6,30 @@
  * in with `fn.toString()`, the inputs are embedded as JSON, and the value it ends in is plain JSON
  * stamped with `version`. The first line is a comment naming the kind, which the tests' fake Helper
  * answers by.
+ *
+ * The one tab is only ever pointed at /messages/ by the Helper. The code strings that need another
+ * page go there themselves (`pageGoTo`): nothing if already there, else a click on the rail's link
+ * (a single-page navigation, as a person would), else a full load, answered at once as
+ * `{navigated: "reload"}` so that `helper.ts` runs the same code again on the new page.
  */
 
+import { threadUrl } from "./format";
 import {
+  type Nav,
+  pageAt,
   pageCaretAtEnd,
   pageDraft,
   pageEmbed,
   pageFetchImage,
   pageGather,
+  pageGoTo,
   pageHas,
   pageImages,
   pageKey,
   pageMessage,
   pageMessages,
+  pageNavigate,
+  pageOpen,
   pageProbe,
   pageSleep,
   pageState,
@@ -30,13 +41,15 @@ import {
   pageUser,
   type ThreadArgs,
 } from "./page-fns";
-import { LIMITS, TABLE } from "./selectors";
+import { BASE_URL, LIMITS, REQUESTS_URL, SELECTORS, TABLE } from "./selectors";
 
 export const PAGE_VERSION = "2026-10-a";
 
-export type CodeKind = "probe" | "threads" | "thread" | "draft";
+export type CodeKind = "probe" | "threads" | "thread" | "draft" | "open";
 
 type PageFn = (...args: never[]) => unknown;
+
+const NAV_HELPERS = [pageAt, pageGoTo, pageNavigate];
 
 /** The string for one kind: the helper functions it needs, then the main one called with the inputs. */
 function build(kind: CodeKind, main: PageFn, helpers: PageFn[], args: unknown): string {
@@ -45,7 +58,44 @@ function build(kind: CodeKind, main: PageFn, helpers: PageFn[], args: unknown): 
   return `/* messenger:${kind} ${PAGE_VERSION} */\n(async () => {\n${source}\nreturn await ${call};\n})()`;
 }
 
-/** `{state: "signed-in" | "signed-out" | "checkpoint" | "pin-needed", user, lang}`. */
+function escaped(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Where a conversation's page is, how to click to it from the rail, and its element to wait for. */
+export function threadNav(id: string, e2ee: boolean, selector: string): Nav {
+  const safe = encodeURIComponent(id);
+  return {
+    here: [`^/messages/(e2ee/)?t/${escaped(safe)}/?$`],
+    links: [`/messages/t/${safe}`, `/messages/e2ee/t/${safe}`],
+    url: threadUrl(id, e2ee),
+    selector,
+    tries: LIMITS.navTries,
+  };
+}
+
+/** The inbox list: any messages page shows it, so only a requests page needs a move. */
+export function inboxNav(): Nav {
+  return {
+    here: ["^/messages/?$", "^/messages/(e2ee/)?t/"],
+    links: ["/messages"],
+    url: BASE_URL,
+    selector: SELECTORS.threadLink,
+    tries: LIMITS.navTries,
+  };
+}
+
+export function requestsNav(): Nav {
+  return {
+    here: ["^/messages/requests"],
+    links: ["/messages/requests"],
+    url: REQUESTS_URL,
+    selector: SELECTORS.threadLink,
+    tries: LIMITS.navTries,
+  };
+}
+
+/** `{state: "signed-in" | "signed-out" | "checkpoint" | "pin-needed", user, lang}`; no navigation. */
 export function probeCode(): string {
   const helpers = [pageHas, pageState, pageUser];
   return build("probe", pageProbe, helpers, { version: PAGE_VERSION });
@@ -53,19 +103,24 @@ export function probeCode(): string {
 
 /** `{threads: [{id, e2ee, name, snippet, at, unread, isGroup, folder}]}` from the left rail. */
 export function threadsCode(limit: number, folder: "inbox" | "requests" = "inbox"): string {
-  const helpers = [pageTexts, pageHas, pageUnread, pageThreadOf];
-  return build("threads", pageThreads, helpers, { version: PAGE_VERSION, limit, folder });
+  const helpers = [...NAV_HELPERS, pageTexts, pageHas, pageUnread, pageThreadOf];
+  const nav = folder === "inbox" ? inboxNav() : requestsNav();
+  return build("threads", pageThreads, helpers, { version: PAGE_VERSION, limit, folder, nav });
 }
 
 /**
- * `{messages: [{from, mine, at, text, images: [{src, dataUrl?}]}]}`, run on the thread's page. The
- * pause between scrolls back is random between `pause.min` and `pause.max` ms, a person's by default.
+ * `{messages: [{from, mine, at, text, images: [{src, dataUrl?}]}]}` of the conversation `id`: the code
+ * goes to its page first. The pause between scrolls back is random between `pause.min` and
+ * `pause.max` ms, a person's by default.
  */
 export function threadCode(
   max: number,
+  id: string,
+  e2ee: boolean,
   pause = { min: LIMITS.pauseMin, max: LIMITS.pauseMax },
 ): string {
   const helpers = [
+    ...NAV_HELPERS,
     pageTexts,
     pageHas,
     pageImages,
@@ -78,6 +133,7 @@ export function threadCode(
     pageEmbed,
   ];
   const args: ThreadArgs = {
+    nav: threadNav(id, e2ee, SELECTORS.messageArea),
     version: PAGE_VERSION,
     max,
     pauseMin: pause.min,
@@ -89,7 +145,20 @@ export function threadCode(
   return build("thread", pageThread, helpers, args);
 }
 
-/** `{filled: boolean}`: the text in the composer, Enter never pressed. */
-export function draftCode(text: string): string {
-  return build("draft", pageDraft, [pageCaretAtEnd], { version: PAGE_VERSION, text });
+/** `{filled: boolean}`: goes to the conversation, then the text in its composer, Enter never pressed. */
+export function draftCode(
+  text: string,
+  id: string,
+  e2ee: boolean,
+  tries = LIMITS.navTries,
+): string {
+  const helpers = [...NAV_HELPERS, pageCaretAtEnd];
+  const nav = { ...threadNav(id, e2ee, SELECTORS.composer), tries };
+  return build("draft", pageDraft, helpers, { version: PAGE_VERSION, text, nav });
+}
+
+/** Only gets the tab to the conversation. */
+export function openCode(id: string, e2ee: boolean): string {
+  const nav = threadNav(id, e2ee, SELECTORS.messageArea);
+  return build("open", pageOpen, NAV_HELPERS, { version: PAGE_VERSION, nav });
 }

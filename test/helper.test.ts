@@ -3,6 +3,8 @@ import { createHelper } from "../helper";
 import { fakeApi } from "./fake-api";
 import { fakeHelper } from "./fake-helper";
 
+const BASE = "https://www.facebook.com/messages/";
+
 function made(pages = ["signed-in"], status = {}) {
   const fake = fakeHelper(pages, status);
   const helper = createHelper(fakeApi({ helper: fake.helper }).api);
@@ -27,35 +29,46 @@ test("a status that throws (no helper in the manifest) reads as no helper", () =
   expect(createHelper(fakeApi({ helper: fake.helper }).api).readiness()).toBe("no-helper");
 });
 
-test("the tab is found once and reused: a second page is the same tab", async () => {
+test("the one tab is asked for once, always as /messages/ with match prefix", async () => {
   const { fake, helper } = made();
-  await helper.run("/* messenger:probe 1 */", {
-    url: "https://www.facebook.com/messages/",
-    retry: "safe",
-  });
-  await helper.run("/* messenger:threads 1 */", {
-    url: "https://www.facebook.com/messages/",
-    retry: "safe",
-  });
-  await helper.run("/* messenger:thread 1 */", {
-    url: "https://www.facebook.com/messages/t/9",
-    retry: "safe",
-  });
-  expect(fake.tabs().map((t) => t.url)).toEqual([
-    "https://www.facebook.com/messages/",
-    "https://www.facebook.com/messages/t/9",
-  ]);
+  for (const kind of ["probe", "threads", "thread"]) {
+    await helper.run(`/* messenger:${kind} 1 */`, { retry: "safe" });
+  }
+  expect(fake.tabs().map((t) => t.url)).toEqual([BASE]);
   expect(fake.runs().every((r) => r.target === 7)).toBe(true);
-  expect(
-    fake.tabs().every((t) => t.options["match"] === "prefix" && t.options["reuse"] === true),
-  ).toBe(true);
+  expect(fake.tabs()[0]?.options).toMatchObject({ match: "prefix", reuse: true, active: false });
 });
 
-test("only a request for the front brings the tab forward", async () => {
+test("only a request for the front brings the tab forward, and it is still /messages/", async () => {
   const { fake, helper } = made();
   await helper.ensureTab();
-  await helper.ensureTab({ url: "https://www.facebook.com/messages/t/9", active: true });
-  expect(fake.tabs().map((t) => t.active)).toEqual([false, true]);
+  await helper.ensureTab({ active: true });
+  expect(fake.tabs().map((t) => [t.url, t.active])).toEqual([
+    [BASE, false],
+    [BASE, true],
+  ]);
+});
+
+test("a code string that asks for a reload is run once more, waiting for the new page", async () => {
+  const { fake, helper } = made(["signed-in", "e2ee-thread"]);
+  fake.answerOnce("thread", { version: "2026-10-a", navigated: "reload" });
+  const out = await helper.run("/* messenger:thread 1 */", {
+    retry: "safe",
+    reloadWaitFor: "[role=main]",
+  });
+  expect(out).toMatchObject({ ok: true, value: { name: "Ada Lovelace" } });
+  const runs = fake.runs("thread");
+  expect(runs).toHaveLength(2);
+  expect(runs[0]?.options["waitFor"]).toBeUndefined();
+  expect(runs[1]?.options["waitFor"]).toMatchObject({ selector: "[role=main]" });
+  expect(fake.tabs()).toHaveLength(1);
+});
+
+test("a reload is asked for once, not forever", async () => {
+  const { fake, helper } = made();
+  fake.answer("thread", { navigated: "reload" });
+  await helper.run("/* messenger:thread 1 */", { retry: "safe" });
+  expect(fake.runs("thread")).toHaveLength(2);
 });
 
 test("rejections become a small result the caller switches on", async () => {
@@ -90,11 +103,35 @@ test("without a Helper every call says it is not paired instead of throwing", as
   expect(await helper.ensureTab()).toMatchObject({ ok: false, kind: "not-paired" });
 });
 
+test("a sequence holds the tab: another flow waits until it has ended", async () => {
+  const { fake, helper } = made();
+  const order: string[] = [];
+  let release: () => void = () => undefined;
+  fake.onTab(
+    () =>
+      new Promise<void>((done) => {
+        release = done;
+      }),
+  );
+  const first = helper.sequence(async (calls) => {
+    await calls.ensureTab({ active: true });
+    order.push("first-tab");
+    await calls.run("/* messenger:draft 1 */", { retry: "never" });
+    order.push("first-run");
+  });
+  const second = helper
+    .run("/* messenger:probe 1 */", { retry: "safe" })
+    .then(() => order.push("second"));
+  await new Promise((r) => setImmediate(r));
+  expect(order).toEqual([]);
+  fake.onTab(async () => undefined);
+  release();
+  await Promise.all([first, second]);
+  expect(order).toEqual(["first-tab", "first-run", "second"]);
+});
+
 test("the plugin never uses the Helper's fetch", async () => {
   const { fake, helper } = made();
-  await helper.run("/* messenger:probe 1 */", {
-    url: "https://www.facebook.com/messages/",
-    retry: "safe",
-  });
+  await helper.run("/* messenger:probe 1 */", { retry: "safe" });
   expect(fake.calls.every((c) => c.method !== ("fetch" as string))).toBe(true);
 });

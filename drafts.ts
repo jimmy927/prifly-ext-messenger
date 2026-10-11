@@ -88,7 +88,11 @@ export async function fillDraft(m: Messenger, id: string): Promise<string> {
       `The reader approved your reply to ${draft.name}, but it could not be put in the Messenger box (${result.reason || "no reason given"}). Nothing was sent. The reply is still waiting on your chip.`,
     );
     throw new Error(
-      `Could not put the reply in Messenger: ${result.reason || "the message box was not found"}.`,
+      `Could not put the reply in Messenger: ${result.reason || "the message box was not found"}.${
+        result.reason.includes("lost")
+          ? " Check the message box before trying again: the text may be in it."
+          : ""
+      }`,
     );
   }
   await drop(m, draft);
