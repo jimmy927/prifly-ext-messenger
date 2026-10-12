@@ -102,7 +102,8 @@ export async function loadState(folder: string): Promise<State> {
 export async function saveState(folder: string, state: State): Promise<void> {
   await mkdir(folder, { recursive: true });
   const target = join(folder, "state.json");
-  const temp = `${target}.tmp`;
+  // Unique per call: two saves in flight must not share one temp file.
+  const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   await writeFile(temp, JSON.stringify(state, null, 2));
   await rename(temp, target);
 }

@@ -158,7 +158,11 @@ test("messenger_send stores a draft and puts a chip on the calling session; it s
   expect(h.helper.runs("draft")).toEqual([]);
   expect(h.helper.tabs().every((t) => !t.active)).toBe(true);
   const [chip] = chips();
-  expect(chip).toMatchObject({ label: "Reply to Ada Lovelace", tone: "warning", icon: "link" });
+  expect(chip).toMatchObject({
+    label: "Reply to Ada Lovelace",
+    tone: "warning",
+    icon: "messenger",
+  });
   expect(chip?.actions?.map((a) => [a.id, a.label])).toEqual([
     ["fill", "Put this reply in Messenger"],
     ["discard", "Discard"],

@@ -31,7 +31,7 @@
     {
       "id": "conversation",
       "label": "From a Messenger conversation…",
-      "icon": "message-circle",
+      "icon": "messenger",
       "description": "Your Messenger conversations. The session starts knowing the last messages and every picture in them.",
       "searchPlaceholder": "Filter by name or message…"
     }
