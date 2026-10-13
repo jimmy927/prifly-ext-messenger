@@ -7,11 +7,20 @@
 
 import type { ExtensionApi } from "@prifly/extension-api";
 import type { Calls, FailKind, Helper, RunOptions } from "./helper";
-import { draftCode, openCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "./page";
+import {
+  draftCode,
+  openCode,
+  PAGE_VERSION,
+  probeCode,
+  reprobeCode,
+  threadCode,
+  threadsCode,
+} from "./page";
 import { type Problem, problemOf, whyNot } from "./problem";
 import {
   type DraftResult,
   type Folder,
+  type Probe,
   type ProbeState,
   parseDraft,
   parseProbe,
@@ -36,6 +45,10 @@ export const realClock: Clock = {
 /** A read this young answers a tool without going to the browser. */
 export const CACHE_MS = 120_000;
 export const BACKOFF_MS = 30 * 60_000;
+/** A page state (PIN, checkpoint, signed out) is looked at again at most this often. */
+export const RECHECK_MS = 60_000;
+/** A tab that shows the PIN prompt is reloaded once to see it again, and not oftener than this. */
+export const RELOAD_MS = 10 * 60_000;
 const LIST_LIMIT = 40;
 
 export type Access = ProbeState | "unknown";
@@ -50,6 +63,8 @@ export class Messenger {
   private failures = 0;
   private backedOff = false;
   private lastTry = 0;
+  private lastReload = -RELOAD_MS;
+  private tabPath = "";
   private polls = 0;
   private running: Promise<void> | null = null;
   private ticking: Promise<void> | null = null;
@@ -167,6 +182,7 @@ export class Messenger {
 
   /** For the chooser: reads when nothing was tried for two minutes. */
   async ensureFresh(): Promise<void> {
+    await this.recheck();
     if (this.ready() && this.now() - this.lastTry > CACHE_MS) await this.refresh(false);
   }
 
@@ -190,9 +206,12 @@ export class Messenger {
   }
 
   private async readInbox(withRequests: boolean): Promise<void> {
-    const probe = await this.call(probeCode(), parseProbe, { retry: "safe" });
+    let probe = await this.call(probeCode(), parseProbe, { retry: "safe" });
+    if (probe.ok && probe.value.state === "pin-needed") probe = await this.reprobe(probe.value);
     if (!probe.ok) return this.fail(probe.kind, probe.message);
     this.access = probe.value.state;
+    this.tabPath = probe.value.evidence.url;
+    this.api.log("probe", { state: probe.value.state, ...probe.value.evidence });
     if (probe.value.state !== "signed-in") {
       // Checkpoint, signed out, PIN: asking again soon would only look like what Facebook doubts.
       this.failures = 0;
@@ -212,6 +231,25 @@ export class Messenger {
     this.backedOff = false;
     this.lastError = "";
     await saveState(this.api.folder, this.state);
+  }
+
+  /**
+   * A PIN prompt may be a tab opened before the unlock, which only a reload shows as unlocked: the
+   * tab is reloaded once (the Helper runs the code again on the page that arrives) and looked at
+   * again. Part of the same probe; not before ten minutes have passed since the last reload.
+   */
+  private async reprobe(seen: Probe): Promise<Read<Probe>> {
+    const first: Read<Probe> = { ok: true, value: seen };
+    if (this.now() - this.lastReload < RELOAD_MS) return first;
+    this.lastReload = this.now();
+    const again = await this.call(reprobeCode(), parseProbe, {
+      retry: "safe",
+      reloadWaitFor: SELECTORS.main,
+    });
+    if (again.ok) return again;
+    // A reload that did not come back leaves the first sight standing.
+    this.api.log("reprobe_failed", { kind: again.kind, message: again.message.slice(0, 200) });
+    return first;
   }
 
   private threadsOf(folder: Folder): Promise<Read<ThreadRow[]>> {
@@ -238,15 +276,35 @@ export class Messenger {
     };
   }
 
+  /**
+   * When the problem is a page state the reader may have cleared in the browser, probes the page
+   * again (sharing a read already running), at most once a minute. A Helper problem does nothing:
+   * there is no browser to ask. A probe that sees the inbox clears the back-off and reads the list.
+   */
+  async recheck(): Promise<void> {
+    const state = this.access;
+    if (!this.ready() || state === "signed-in" || state === "unknown") return;
+    if (this.running === null && this.now() - this.lastTry < RECHECK_MS) return;
+    await this.refresh(false).catch(() => undefined);
+  }
+
+  /** `recheck`, then `mustBeReady`: the start of every tool that needs Messenger. */
+  async ensureReady(): Promise<void> {
+    if (this.ready()) await this.recheck();
+    this.mustBeReady();
+  }
+
   /** Why Messenger cannot be read now, as an Error; returns when it can. */
   mustBeReady(): void {
     const problem = this.problem();
-    if (problem !== null) throw new Error(whyNot(problem));
+    if (problem === null) return;
+    const tab = problem.key === "setup:pin" && this.tabPath !== "" ? ` (tab: ${this.tabPath})` : "";
+    throw new Error(`${whyNot(problem)}${tab}`);
   }
 
   /** The conversations for a tool: the cache when under two minutes old, else a read. */
   async list(): Promise<ThreadRow[]> {
-    this.mustBeReady();
+    await this.ensureReady();
     const fresh = this.state.readAt > 0 && this.now() - this.state.readAt < CACHE_MS;
     if (!fresh) await this.refresh(false);
     this.mustBeReady();
@@ -261,7 +319,7 @@ export class Messenger {
 
   /** The thread's page, read in the one tab: the last `max` messages, pictures inside. */
   async readThread(id: string, max: number): Promise<ThreadRead> {
-    this.mustBeReady();
+    await this.ensureReady();
     const read = await this.call(threadCode(max, id, this.e2ee(id)), parseThread, {
       reloadWaitFor: SELECTORS.messageArea,
       retry: "safe",
@@ -273,7 +331,7 @@ export class Messenger {
 
   /** Puts the text in the composer of the thread's tab, which is brought to the front. */
   async fillComposer(id: string, text: string): Promise<DraftResult> {
-    this.mustBeReady();
+    await this.ensureReady();
     // The tab call and the code that follows it are one turn: nothing else moves the tab between.
     return await this.helper.sequence(async (calls) => {
       const tab = await calls.ensureTab({ active: true });

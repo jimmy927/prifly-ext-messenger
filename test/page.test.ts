@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { draftCode, PAGE_VERSION, probeCode, threadCode, threadsCode } from "../page";
+import { draftCode, PAGE_VERSION, probeCode, reprobeCode, threadCode, threadsCode } from "../page";
 import { parseDraft, parseProbe, parseThread, parseThreads } from "../results";
 import { html, pageEnv, runCode } from "./page-env";
 
@@ -16,12 +16,86 @@ test("probe tells the four states apart and stamps the version", async () => {
     state: "signed-in",
     user: "",
     lang: "en",
+    evidence: {
+      url: "/messages/",
+      pinInputs: 0,
+      visiblePinInDialog: false,
+      labelMatched: "",
+      dialogs: 0,
+    },
   });
   expect(await probe(html("signed-out"))).toMatchObject({ state: "signed-out" });
   expect(await probe("<p>nothing</p>", "https://www.facebook.com/checkpoint/1501/")).toMatchObject({
     state: "checkpoint",
   });
   expect(await probe(html("pin"))).toMatchObject({ state: "pin-needed" });
+});
+
+const LEFTOVER = `<input type="password" id="old" style="display:none" />`;
+
+test("a hidden leftover PIN input is not a PIN prompt", async () => {
+  const body = `${html("rail-en")}<div role="dialog"><div>Enter your PIN to restore chat history</div>${LEFTOVER}</div>`;
+  expect(await probe(body)).toMatchObject({
+    state: "signed-in",
+    evidence: {
+      pinInputs: 1,
+      visiblePinInDialog: false,
+      labelMatched: "enter your pin",
+      dialogs: 1,
+    },
+  });
+  for (const hide of ['aria-hidden="true"', "hidden"]) {
+    const wrapped = `${html("rail-en")}<div role="dialog" ${hide}><div>Restore chat history</div><input type="password" /></div>`;
+    expect(await probe(wrapped)).toMatchObject({ state: "signed-in" });
+  }
+  // A field with no box is hidden too.
+  const window = pageEnv(html("pin"));
+  const input = window.document.querySelector("input");
+  if (input === null) throw new Error("no input");
+  input.getBoundingClientRect = () => new window.DOMRect(0, 0, 0, 0);
+  expect(await runCode(probeCode(), window)).toMatchObject({
+    state: "unknown",
+    evidence: { visiblePinInDialog: false },
+  });
+});
+
+test("a PIN label only in the page text is not a PIN prompt", async () => {
+  const body = `${html("rail-en")}<p>Enter your PIN to restore chat history</p><input type="password" />`;
+  expect(await probe(body)).toMatchObject({
+    state: "signed-in",
+    evidence: { pinInputs: 1, visiblePinInDialog: false, labelMatched: "enter your pin" },
+  });
+});
+
+test("a visible PIN field in a dialog that asks for the PIN is a PIN prompt, with its evidence", async () => {
+  expect(await probe(html("pin"))).toEqual({
+    version: PAGE_VERSION,
+    state: "pin-needed",
+    user: "",
+    lang: "en",
+    evidence: {
+      url: "/messages/",
+      pinInputs: 1,
+      visiblePinInDialog: true,
+      labelMatched: "enter your pin",
+      dialogs: 1,
+    },
+  });
+  // A dialog about something else around a password field is not.
+  const other = `${html("rail-en")}<div role="dialog">Change your password<input type="password" /></div>`;
+  expect(await probe(other)).toMatchObject({ state: "signed-in" });
+});
+
+test("the reprobe starts one reload and, on the page that arrives, probes", async () => {
+  const window = pageEnv(html("pin"));
+  let reloads = 0;
+  Object.defineProperty(window.location, "reload", { value: () => void reloads++ });
+  expect(await runCode(reprobeCode(), window)).toMatchObject({ navigated: "reload" });
+  expect(reloads).toBe(1);
+  // The same window stands in for the page after the load: the flag survives in sessionStorage.
+  expect(await runCode(reprobeCode(), window)).toMatchObject({ state: "pin-needed" });
+  expect(reloads).toBe(1);
+  expect(await runCode(reprobeCode(), window)).toMatchObject({ navigated: "reload" });
 });
 
 test("probe does not call a page it does not know signed in", async () => {

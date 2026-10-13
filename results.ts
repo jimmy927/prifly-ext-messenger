@@ -5,7 +5,20 @@
  */
 
 export type ProbeState = "signed-in" | "signed-out" | "checkpoint" | "pin-needed";
-export type Probe = { state: ProbeState; user: string; lang: string };
+export type Evidence = {
+  url: string;
+  pinInputs: number;
+  visiblePinInDialog: boolean;
+  labelMatched: string;
+  dialogs: number;
+};
+export type Probe = {
+  state: ProbeState;
+  user: string;
+  lang: string;
+  /** What the page showed of a PIN prompt; counts and the path only, no message content. */
+  evidence: Evidence;
+};
 export type Folder = "inbox" | "requests";
 export type ThreadRow = {
   id: string;
@@ -45,7 +58,20 @@ export function parseProbe(value: unknown): Probe | null {
   const found = record(value);
   const state = text(found?.["state"]);
   if (found === null || !STATES.includes(state)) return null;
-  return { state: state as ProbeState, user: text(found["user"]), lang: text(found["lang"]) };
+  const shown = record(found["evidence"]);
+  const count = (v: unknown): number => (typeof v === "number" ? v : 0);
+  return {
+    state: state as ProbeState,
+    user: text(found["user"]),
+    lang: text(found["lang"]),
+    evidence: {
+      url: text(shown?.["url"]),
+      pinInputs: count(shown?.["pinInputs"]),
+      visiblePinInDialog: shown?.["visiblePinInDialog"] === true,
+      labelMatched: text(shown?.["labelMatched"]),
+      dialogs: count(shown?.["dialogs"]),
+    },
+  };
 }
 
 export function parseRow(value: unknown, folder: Folder): ThreadRow | null {

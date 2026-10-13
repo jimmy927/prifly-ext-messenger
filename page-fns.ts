@@ -74,13 +74,61 @@ export function pageHas(text: string, labels: string[]): boolean {
   return labels.some((label) => low.includes(label.toLowerCase()));
 }
 
+/** Whether an element is on screen: no hidden ancestor, not display:none, and a box of its own. */
+export function pageVisible(el: Element): boolean {
+  const win = el.ownerDocument.defaultView;
+  for (let node: Element | null = el; node !== null; node = node.parentElement) {
+    if (node.getAttribute("aria-hidden") === "true" || node.hasAttribute("hidden")) return false;
+    const style = win?.getComputedStyle(node);
+    if (style !== undefined && (style.display === "none" || style.visibility === "hidden")) {
+      return false;
+    }
+  }
+  const box = el.getBoundingClientRect();
+  return box.width > 0 && box.height > 0;
+}
+
+/**
+ * What the page shows of a PIN prompt: a PIN prompt is a visible PIN field inside a dialog whose
+ * own text has a PIN label. Leftover or hidden fields, and a label elsewhere on the page, do not
+ * count. The counts and the label are the evidence; no message content leaves the page.
+ */
+export function pagePin(doc: Document, t: Table) {
+  const inputs = Array.from(doc.querySelectorAll(t.pinInput));
+  const labelIn = (text: string): string =>
+    t.labels.pin.find((label) => text.toLowerCase().includes(label.toLowerCase())) ?? "";
+  for (const input of inputs) {
+    if (!pageVisible(input)) continue;
+    const label = labelIn(input.closest('[role="dialog"]')?.textContent ?? "");
+    if (label === "") continue;
+    return {
+      asked: true,
+      evidence: {
+        url: doc.location?.pathname ?? "",
+        pinInputs: inputs.length,
+        visiblePinInDialog: true,
+        labelMatched: label,
+        dialogs: doc.querySelectorAll('[role="dialog"]').length,
+      },
+    };
+  }
+  return {
+    asked: false,
+    evidence: {
+      url: doc.location?.pathname ?? "",
+      pinInputs: inputs.length,
+      visiblePinInDialog: false,
+      labelMatched: labelIn(doc.body.textContent ?? ""),
+      dialogs: doc.querySelectorAll('[role="dialog"]').length,
+    },
+  };
+}
+
 /** The signed-in state of the page, from its address and what it shows. */
 export function pageState(doc: Document, t: Table): string {
   const path = doc.location?.pathname ?? "";
   if (t.checkpointPaths.some((part) => path.includes(part))) return "checkpoint";
-  const asksPin =
-    doc.querySelector(t.pinInput) !== null && pageHas(doc.body.textContent ?? "", t.labels.pin);
-  if (asksPin) return "pin-needed";
+  if (pagePin(doc, t).asked) return "pin-needed";
   if (doc.querySelector(t.loginForm) !== null || path.includes("/login")) return "signed-out";
   if (doc.querySelector(t.threadLink) !== null || doc.querySelector(t.composer) !== null) {
     return "signed-in";
@@ -104,7 +152,24 @@ export function pageProbe(doc: Document, t: Table, a: { version: string }) {
     state: pageState(doc, t),
     user: pageUser(doc, t),
     lang: doc.documentElement.lang,
+    evidence: pagePin(doc, t).evidence,
   };
+}
+
+/**
+ * probe, after a full reload of the tab: the reload is started once (a flag in sessionStorage tells
+ * the second run, on the page that arrives, to probe instead), answered as `navigated: "reload"`.
+ */
+export function pageReprobe(doc: Document, t: Table, a: { version: string }) {
+  const win = doc.defaultView;
+  const key = "prifly-messenger-reprobe";
+  if (win !== null && win.sessionStorage.getItem(key) !== "1") {
+    win.sessionStorage.setItem(key, "1");
+    win.location.reload();
+    return { version: a.version, navigated: "reload" };
+  }
+  win?.sessionStorage.removeItem(key);
+  return pageProbe(doc, t, a);
 }
 
 /** Whether a rail entry says it has unread messages ("Mark as unread" says the opposite). */

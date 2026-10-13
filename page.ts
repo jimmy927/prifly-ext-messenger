@@ -30,7 +30,9 @@ import {
   pageMessages,
   pageNavigate,
   pageOpen,
+  pagePin,
   pageProbe,
+  pageReprobe,
   pageSleep,
   pageState,
   pageTexts,
@@ -39,13 +41,14 @@ import {
   pageThreads,
   pageUnread,
   pageUser,
+  pageVisible,
   type ThreadArgs,
 } from "./page-fns";
 import { BASE_URL, LIMITS, REQUESTS_URL, SELECTORS, TABLE } from "./selectors";
 
 export const PAGE_VERSION = "2026-10-a";
 
-export type CodeKind = "probe" | "threads" | "thread" | "draft" | "open";
+export type CodeKind = "probe" | "reprobe" | "threads" | "thread" | "draft" | "open";
 
 type PageFn = (...args: never[]) => unknown;
 
@@ -97,8 +100,14 @@ export function requestsNav(): Nav {
 
 /** `{state: "signed-in" | "signed-out" | "checkpoint" | "pin-needed", user, lang}`; no navigation. */
 export function probeCode(): string {
-  const helpers = [pageHas, pageState, pageUser];
+  const helpers = [pageHas, pageVisible, pagePin, pageState, pageUser];
   return build("probe", pageProbe, helpers, { version: PAGE_VERSION });
+}
+
+/** The probe after one full reload of the tab; the Helper runs it again on the page that arrives. */
+export function reprobeCode(): string {
+  const helpers = [pageHas, pageVisible, pagePin, pageState, pageUser, pageProbe];
+  return build("reprobe", pageReprobe, helpers, { version: PAGE_VERSION });
 }
 
 /** `{threads: [{id, e2ee, name, snippet, at, unread, isGroup, folder}]}` from the left rail. */

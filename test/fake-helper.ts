@@ -70,6 +70,19 @@ const CONNECTED: ExtensionHelperStatus = {
   browser: "Chrome 154",
 };
 
+/** Which recorded answer a run gets; the probe after a reload answers as the probe unless given its own. */
+function answerKey(
+  kind: string,
+  code: string,
+  answers: Record<string, unknown>,
+  once: Record<string, unknown[]>,
+): string {
+  if (kind === "reprobe" && !("reprobe" in answers) && (once["reprobe"]?.length ?? 0) === 0) {
+    return "probe";
+  }
+  return kind === "threads" && code.includes('"folder":"requests"') ? "threadsRequests" : kind;
+}
+
 export function fakeHelper(
   pages: string[] = ["signed-in"],
   status: Partial<ExtensionHelperStatus> = {},
@@ -146,8 +159,7 @@ export function fakeHelper(
           lose = false;
           return { state: "unknown", commandId: "c1" };
         }
-        const key =
-          kind === "threads" && code.includes('"folder":"requests"') ? "threadsRequests" : kind;
+        const key = answerKey(kind, code, answers, once);
         const queued = once[key]?.shift();
         if (queued !== undefined) return { value: queued };
         if (!(key in answers))

@@ -137,6 +137,7 @@ async function boardRow(m: Messenger, key: string): Promise<Launch> {
 }
 
 async function setupRow(m: Messenger, key: string): Promise<Launch> {
+  await m.recheck();
   const problem = m.problem();
   if (problem?.key === key && problem.opensTab) return { prompt: "", message: await m.openTab() };
   if (key === "setup:retry") return await boardRow(m, REFRESH);

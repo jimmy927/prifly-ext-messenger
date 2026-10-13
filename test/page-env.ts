@@ -21,6 +21,8 @@ export function pageEnv(
   const window = new Window({ url });
   window.document.documentElement.setAttribute("lang", lang);
   window.document.body.innerHTML = body;
+  // happy-dom has no layout: every element gets a box, a test gives one a zero box to hide it.
+  window.HTMLElement.prototype.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
   return window;
 }
 
