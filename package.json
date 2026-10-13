@@ -1,6 +1,7 @@
 {
   "name": "prifly-ext-messenger",
   "private": true,
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "description": "A prifly extension: your own Facebook Messenger in prifly, read and written in your own signed-in browser tab through the prifly Helper.",
   "scripts": {
