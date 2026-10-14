@@ -22,6 +22,27 @@ browser. So **every doc id, field and endpoint below is UNVERIFIED**: it is writ
 (open-source Messenger web clients, 2024 to 2026), and the replies in `test/fake-graph.ts` are invented
 to match it.
 
+### UNVERIFIED: needs a live check after install
+
+- **The doc ids:** `MessengerGraphQLThreadlistFetcher` `3426149104143726` and
+  `MessengerGraphQLThreadFetcher` `1498317363570230` (the fallbacks in `web.ts`), and whether the
+  page exposes current ones under those query names.
+- **The GraphQL request fields:** the friendly names, the `variables` of each query, and the common
+  form fields (`av`, `__user`, `__a`, `fb_dtsg`, `jazoest`, `lsd`, `x-fb-lsd`).
+- **The GraphQL answer field names** read by `graph.ts`: `data.viewer.message_threads.nodes`,
+  `thread_key`, `thread_type`, `unread_count`, `updated_time_precise`, `last_message`,
+  `all_participants`, `data.message_thread`, `messages.nodes`, `message_sender`, `message.text`,
+  `timestamp_precise` and `blob_attachments`. Also whether a `null` `message_thread` really means an
+  end-to-end encrypted chat.
+- **The `/messaging/send/` endpoint:** whether it still takes the form fields listed below, and its
+  answer shape.
+- **Risk: sending over the socket.** facebook.com may send unencrypted messages over its MQTT socket
+  (`/ls_req`) instead of over HTTP. If so, `sendText` cannot work, and unencrypted sends must go through
+  the page as encrypted ones do.
+- **What the runtime log shows:** every token read logs `ext.messenger.tokens` with `docIds=<names>`,
+  the query names whose doc id was found in the page. A name missing from it means the fallback above
+  was sent. API failures log `list_api_failed` / `thread_api_failed` with Facebook's message.
+
 What the plugin does about that until a capture is made:
 
 - `tokensCode` reads the doc id the page itself uses for each query name (`require("<Name>_facebookRelayOperation")`,
