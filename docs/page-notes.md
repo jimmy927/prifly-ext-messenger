@@ -122,7 +122,12 @@ Kept in memory until a read fails to parse (then read again once) or Facebook sa
   `other_user_fbid=<person>` with `specific_to_list[0]=fbid:<person>`, `specific_to_list[1]=fbid:<me>`.
 - Answer (`parseSent`): `for (;;);` then `{"payload":{"actions":[{"message_id":"mid.$…"}]}}`, or
   `{"error":<code>,"errorSummary":"…"}`.
-- Sent with `retry: "never"`.
+- Sent with `retry: "never"`. Before the card, a conversation not yet known as encrypted or not is
+  asked about with `MessengerGraphQLThreadFetcher` (one message): no thread means encrypted (sent in
+  the page); no clear answer also means the page, which works for either kind. An id that was never
+  listed or read is refused.
+- Once the request may have left the browser, anything but Facebook's own refusal (a lost answer, a
+  timeout, an unreadable body, a 5xx) is reported as "not known whether the message went out".
 
 ### What a reply means (`classify`)
 

@@ -101,7 +101,8 @@ export function defaultAnswer(name: string, form: URLSearchParams): Answer | nul
   if (name === "MessengerGraphQLThreadlistFetcher") return { body: JSON.stringify(LIST) };
   if (name === "MessengerGraphQLThreadFetcher") {
     const variables = JSON.parse(form.get("variables") ?? "{}") as { id?: string };
-    return { body: JSON.stringify(variables.id === "1002" ? GROUP_THREAD : NO_THREAD) };
+    // 1001 (Ada) is the end-to-end encrypted chat; every other id has a thread in the store.
+    return { body: JSON.stringify(variables.id === "1001" ? NO_THREAD : GROUP_THREAD) };
   }
   if (name === "messaging.send") return { body: SENT };
   return null;

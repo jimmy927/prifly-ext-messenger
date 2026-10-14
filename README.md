@@ -32,7 +32,10 @@ The plugin never answers a checkpoint or a PIN prompt: it tells you, and you dea
 ## Footprint
 
 Two Helper lanes: the page code in the one reused background tab (4 s apart, 50 % jitter, 60 an
-hour) and the API requests (2 s apart, 120 an hour). A list read under two minutes old is reused. In
+hour) and the API requests (2 s apart, 120 an hour). A list read under two minutes old is reused; when
+an older list cannot be read again, the tool says so instead of answering from the old one. A send
+whose answer is unclear (lost, timed out, unreadable) is reported as "not known whether the message
+went out", never as a failure, so it is not sent twice. In
 the background only the probe and the list are read, every 15 minutes at the most, and 30 minutes after
 a PIN prompt, a checkpoint, a signed-out page or two failures in a row. Meta's terms forbid automated
 access; the risk of using this on your own account is yours.

@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import type { ExtensionTool } from "@prifly/extension-api";
 import { safeName, savePictures, short, transcript } from "./format";
-import type { Messenger } from "./messenger";
+import { type Messenger, NOT_KNOWN } from "./messenger";
 import type { ThreadRow } from "./results";
 
 export const MAX_TEXT = 4000;
@@ -104,34 +104,48 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
   await m.ensureReady(false);
   const row = await recipient(m, id);
   const name = row?.name || id;
-  const e2ee = m.isE2ee(id);
-  // An encrypted chat is sent in the page: a PIN prompt there stops it before the card is shown.
-  if (e2ee) m.mustBeReady(true);
+  // Settled before the card, so the card says the road the message really takes.
+  const route = await m.routeOf(id);
+  // A send in the page: a PIN prompt there stops it before the card is shown.
+  if (route === "page") m.mustBeReady(true);
   if (m.api.confirm === undefined) {
     return "Not done: this prifly cannot show a confirm card, so nothing was sent. Update prifly.";
   }
-  const how = e2ee
-    ? "End-to-end encrypted chat: the text is typed into the Messenger tab and sent there."
-    : "Sent through Facebook's own web client API.";
+  const e2ee = m.isE2ee(id);
+  const how =
+    route === "api"
+      ? "Not end-to-end encrypted: sent through Facebook's own web client API."
+      : e2ee
+        ? "End-to-end encrypted chat: the text is typed into the Messenger tab and sent there."
+        : "The text is typed into the Messenger tab and sent there.";
   const confirmed = await m.api.confirm({
     title: "Send a Messenger message",
     summary: `Send to ${name}: “${short(body, 80)}”`,
     details: `To: ${name}${row?.isGroup === true ? " (group)" : ""} · conversation ${id}\n${how}\n\n${body}`,
   });
   if (!confirmed) return "Not done: you cancelled. Nothing was sent.";
-  if (!e2ee) {
+  if (route === "api") {
     const sent = await m.sendViaApi(id, body);
     if ("error" in sent) throw new Error(`Not sent: Facebook refused the message (${sent.error}).`);
     return `Sent to ${name} (conversation ${id}, not end-to-end encrypted):\n${body}`;
   }
+  return await sendInPage(m, id, name, body, e2ee);
+}
+
+async function sendInPage(
+  m: Messenger,
+  id: string,
+  name: string,
+  body: string,
+  e2ee: boolean,
+): Promise<string> {
   const done = await m.sendInPage(id, body);
   if (done.sent) {
-    return `Sent to ${name} (conversation ${id}, end-to-end encrypted, sent in the Messenger tab):\n${body}`;
+    const kind = e2ee ? "end-to-end encrypted, " : "";
+    return `Sent to ${name} (conversation ${id}, ${kind}sent in the Messenger tab):\n${body}`;
   }
-  if (done.reason.includes("lost")) {
-    throw new Error(
-      "The browser's answer was lost, so it is not known whether the message went out. Read the conversation before sending again.",
-    );
+  if (done.reason.startsWith("unknown")) {
+    throw new Error(`${NOT_KNOWN} (${done.reason.slice("unknown: ".length)})`);
   }
   if (done.filled) {
     throw new Error(

@@ -35,8 +35,11 @@ export function parseState(value: unknown): State {
     unknown
   >;
   return {
+    // Message requests were read only by an older version, and are no longer listed.
     threads: Array.isArray(found["threads"])
-      ? found["threads"].flatMap((item: unknown) => parseRow(item, folderOf(item)) ?? [])
+      ? found["threads"]
+          .flatMap((item: unknown) => parseRow(item, folderOf(item)) ?? [])
+          .filter((row) => row.folder === "inbox")
       : [],
     readAt: Number(found["readAt"]) || 0,
     e2ee: strings(found["e2ee"]),

@@ -82,6 +82,8 @@ export class Messenger {
   access: Access = "unknown";
   lastError = "";
   private creds: Creds | null = null;
+  /** Conversations the API answered with a thread: not encrypted, sent through the API. */
+  private readonly plain = new Set<string>();
   private failures = 0;
   private backedOff = false;
   private lastTry = 0;
@@ -324,13 +326,13 @@ export class Messenger {
   /**
    * When the problem is a page state the reader may have cleared in the browser, probes the page
    * again (sharing a read already running), at most once a minute. A Helper problem does nothing:
-   * there is no browser to ask. Before anything was read, it reads.
+   * there is no browser to ask. Before anything was tried, it reads at once; a state still
+   * "unknown" after a try (a probe that failed) is asked again at most once a minute too.
    */
   async recheck(): Promise<void> {
     if (!this.ready() || this.access === "signed-in") return;
-    if (this.access !== "unknown" && this.running === null) {
-      if (this.now() - this.lastTry < RECHECK_MS) return;
-    }
+    // Nothing tried yet reads at once; after that, at most once a minute.
+    if (this.running === null && this.lastTry > 0 && this.now() - this.lastTry < RECHECK_MS) return;
     await this.refresh().catch(() => undefined);
   }
 
@@ -384,6 +386,7 @@ export class Messenger {
     if (this.isE2ee(id)) return { read: await this.readInPage(id, max), via: "page", note: "" };
     const viaApi = await this.web(threadHistory(id, max));
     if (viaApi.ok && viaApi.value !== "missing") {
+      this.plain.add(id);
       return { read: viaApi.value, via: "api", note: "" };
     }
     if (viaApi.ok) {
@@ -410,18 +413,42 @@ export class Messenger {
     return read.value;
   }
 
-  /** Sends through the API's send: unencrypted conversations only. */
-  async sendViaApi(id: string, text: string): Promise<Sent> {
-    await this.ensureReady(false);
-    const recipe = sendText(id, this.row(id)?.isGroup ?? false, text, this.newId(), this.now());
-    const sent = await this.web(recipe);
-    if (sent.ok) return sent.value;
-    if (sent.kind === "unknown") {
+  /**
+   * Which road a send to `id` takes. A conversation not known to be encrypted is asked about once
+   * (`threadHistory`, one message): no thread there means encrypted. When the API cannot tell, the
+   * page is used, which works for either kind. An id this plugin has never seen is refused.
+   */
+  async routeOf(id: string): Promise<"api" | "page"> {
+    if (this.isE2ee(id)) return "page";
+    if (this.row(id) === undefined) {
       throw new Error(
-        "The browser's answer was lost, so it is not known whether the message went out. Read the conversation before sending again.",
+        `Not sent: ${id} is not a conversation from messenger_threads. List the conversations first and use an id from there.`,
       );
     }
-    throw new Error(sent.message);
+    if (this.plain.has(id)) return "api";
+    const asked = await this.web(threadHistory(id, 1));
+    if (asked.ok && asked.value !== "missing") {
+      this.plain.add(id);
+      return "api";
+    }
+    if (asked.ok) await this.markE2ee(id);
+    else if (asked.kind === "refused") throw new Error(`Not sent: ${asked.message}`);
+    return "page";
+  }
+
+  /**
+   * Sends through the API's send: unencrypted conversations only. Once the request may have left
+   * the browser, any answer other than Facebook's own refusal is "not known whether it went out".
+   */
+  async sendViaApi(id: string, text: string): Promise<Sent> {
+    await this.ensureReady(false);
+    const creds = await this.ensureCreds();
+    if (!creds.ok) throw new Error(`Not sent: ${creds.message}`);
+    const recipe = sendText(id, this.row(id)?.isGroup ?? false, text, this.newId(), this.now());
+    const sent = await this.webOnce(recipe);
+    if (sent.ok) return sent.value;
+    if (sent.kind === "refused") throw new Error(`Not sent: ${sent.message}`);
+    throw new Error(`${NOT_KNOWN} (${sent.message})`);
   }
 
   private newId(): string {
@@ -441,10 +468,17 @@ export class Messenger {
         { reloadWaitFor: SELECTORS.composer, retry: "never" },
         calls,
       );
-      return done.ok ? done.value : { filled: false, sent: false, reason: done.message };
+      // The code may have typed and submitted before its answer went missing.
+      return done.ok
+        ? done.value
+        : { filled: false, sent: false, reason: `unknown: ${done.message}` };
     });
   }
 }
+
+/** What a send says when the message may or may not have gone out. */
+export const NOT_KNOWN =
+  "It is not known whether the message went out. Read the conversation before sending again.";
 
 const PROBLEM_FALLBACK: Problem = {
   key: "sign-in",

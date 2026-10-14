@@ -236,12 +236,59 @@ test("an encrypted send is typed and submitted in the page, never through the AP
   expect(h.helper.fetches("messaging.send")).toEqual([]);
 });
 
-test("a thread found encrypted on reading is sent to through the page", async () => {
-  h = await start({ pages: ["signed-in", "e2ee-thread"] });
-  await h.api.callTool("messenger_thread", { id: "1003" });
+test("an encrypted chat never read before is found out before the card, and sent in the page", async () => {
+  h = await start();
+  // 1001 came from the API list and was never read: nothing yet says it is encrypted.
+  expect(h.messenger.isE2ee("1001")).toBe(false);
+  await h.api.callTool("messenger_send", { id: "1001", text: "Hi" });
+  const asked = h.helper.fetches("MessengerGraphQLThreadFetcher");
+  expect(JSON.parse(asked[0]?.form.get("variables") ?? "{}")).toMatchObject({
+    id: "1001",
+    message_limit: 1,
+  });
+  expect(h.api.confirms[0]?.spec.details).toContain("End-to-end encrypted chat");
+  expect(h.helper.runs("send")).toHaveLength(1);
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+});
+
+test("when the API cannot tell whether a chat is encrypted, the send goes through the page", async () => {
+  h = await start();
+  h.helper.answerFetch("MessengerGraphQLThreadFetcher", { status: 500, body: "oops" });
   await h.api.callTool("messenger_send", { id: "1003", text: "Hi" });
   expect(h.helper.runs("send")).toHaveLength(1);
   expect(h.helper.fetches("messaging.send")).toEqual([]);
+});
+
+test("an id that was never listed or read is refused, before any card or send", async () => {
+  h = await start();
+  await expect(h.api.callTool("messenger_send", { id: "5555", text: "Hi" })).rejects.toThrow(
+    "Not sent: 5555 is not a conversation from messenger_threads",
+  );
+  expect(h.api.confirms).toEqual([]);
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+  expect(h.helper.runs("send")).toEqual([]);
+});
+
+test("a send whose answer cannot be read, or that timed out, is 'not known', never 'not sent'", async () => {
+  h = await start();
+  h.helper.answerFetch("messaging.send", { body: "<html>error</html>" });
+  await expect(h.api.callTool("messenger_send", { id: "1002", text: "x" })).rejects.toThrow(
+    "It is not known whether the message went out",
+  );
+  h.helper.failNextFetch("timeout");
+  await expect(h.api.callTool("messenger_send", { id: "1002", text: "x" })).rejects.toThrow(
+    "It is not known whether the message went out",
+  );
+  expect(h.helper.fetches("messaging.send")).toHaveLength(2);
+});
+
+test("a page send whose run timed out is 'not known'", async () => {
+  h = await start();
+  h.messenger.state.e2ee = ["1001"];
+  h.helper.failNext("timeout");
+  await expect(h.api.callTool("messenger_send", { id: "1001", text: "x" })).rejects.toThrow(
+    "It is not known whether the message went out. Read the conversation before sending again. (timeout)",
+  );
 });
 
 test("without api.confirm nothing is sent", async () => {
