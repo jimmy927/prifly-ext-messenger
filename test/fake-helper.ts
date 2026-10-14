@@ -1,7 +1,8 @@
 /**
  * A fake of `api.helper`. Its status is set by the test; `run` answers by the kind of code it is
  * given (the comment on the first line of every string `page.ts` makes) from recorded page results
- * in `fixtures/pages/*.json`; every call, `pace` included, is recorded.
+ * in `fixtures/pages/*.json`; `fetch` answers by the request's friendly name from `fake-graph.ts`.
+ * Every call, `pace` included, is recorded.
  */
 
 import { readFileSync } from "node:fs";
@@ -9,9 +10,11 @@ import { join } from "node:path";
 import type {
   ExtensionHelperApi,
   ExtensionHelperStatus,
+  HelperFetchRequest,
   HelperLookup,
   HelperTarget,
-} from "../helper-types";
+} from "@prifly/extension-api";
+import { type Answer, defaultAnswer } from "./fake-graph";
 import { FIXTURES } from "./page-env";
 
 /** What the Helper rejects with; `kind` is what the plugin branches on. */
@@ -23,6 +26,14 @@ export class HelperError extends Error {
   }
 }
 
+export type FetchCall = {
+  method: "fetch";
+  name: string;
+  request: HelperFetchRequest;
+  form: URLSearchParams;
+  options: Record<string, unknown>;
+};
+
 export type Call =
   | { method: "tab"; url: string; active: boolean; options: Record<string, unknown> }
   | {
@@ -32,16 +43,21 @@ export type Call =
       code: string;
       options: Record<string, unknown>;
     }
+  | FetchCall
   | { method: "pace"; site: string; pace: { gapMs: number; jitter?: number; maxPerHour?: number } };
 
 export type FakeHelper = {
   helper: ExtensionHelperApi;
   status: ExtensionHelperStatus;
   setStatus(next: Partial<ExtensionHelperStatus>): void;
-  /** Replaces the answer for one kind of code: `probe`, `threads`, `threadsRequests`, `thread`, `draft`. */
+  /** Replaces the answer for one kind of code: `probe`, `threads`, `thread`, `send`, `tokens`. */
   answer(kind: string, value: unknown): void;
   /** The next `run` of this kind answers this, then the recorded answer again. */
   answerOnce(kind: string, value: unknown): void;
+  /** Replaces the answer to a fetch by friendly name; a function sees the form. */
+  answerFetch(name: string, answer: Answer | ((form: URLSearchParams) => Answer)): void;
+  /** The next fetch rejects with a HelperError of this kind, or (with "lost") answers unknown. */
+  failNextFetch(kind: string): void;
   /** Awaited inside every `tab` call, after it is recorded: lets a test act between the tab and the run. */
   onTab(hook: () => Promise<void>): void;
   /** The next `run` rejects with a HelperError of this kind. */
@@ -50,9 +66,8 @@ export type FakeHelper = {
   loseNext(): void;
   calls: Call[];
   runs(kind?: string): Extract<Call, { method: "run" }>[];
+  fetches(name?: string): FetchCall[];
   tabs(): Extract<Call, { method: "tab" }>[];
-  /** The page the one tab shows now. */
-  url(): string;
 };
 
 export function loadPages(...names: string[]): Record<string, unknown> {
@@ -70,17 +85,9 @@ const CONNECTED: ExtensionHelperStatus = {
   browser: "Chrome 154",
 };
 
-/** Which recorded answer a run gets; the probe after a reload answers as the probe unless given its own. */
-function answerKey(
-  kind: string,
-  code: string,
-  answers: Record<string, unknown>,
-  once: Record<string, unknown[]>,
-): string {
-  if (kind === "reprobe" && !("reprobe" in answers) && (once["reprobe"]?.length ?? 0) === 0) {
-    return "probe";
-  }
-  return kind === "threads" && code.includes('"folder":"requests"') ? "threadsRequests" : kind;
+function nameOf(request: HelperFetchRequest): string {
+  if (request.url.includes("/messaging/send/")) return "messaging.send";
+  return request.headers?.["x-fb-friendly-name"] ?? request.url;
 }
 
 export function fakeHelper(
@@ -88,13 +95,14 @@ export function fakeHelper(
   status: Partial<ExtensionHelperStatus> = {},
 ): FakeHelper {
   const answers = loadPages(...pages);
+  const fetchAnswers = new Map<string, Answer | ((form: URLSearchParams) => Answer)>();
   const calls: Call[] = [];
   let handler: ((status: ExtensionHelperStatus) => void) | undefined;
   let failure: string | null = null;
+  let fetchFailure: string | null = null;
   let lose = false;
   let tabHook: (() => Promise<void>) | undefined;
   const once: Record<string, unknown[]> = {};
-  let url = "";
   const fake: FakeHelper = {
     status: { ...CONNECTED, ...status },
     setStatus(next) {
@@ -104,11 +112,17 @@ export function fakeHelper(
     answer: (kind, value) => {
       answers[kind] = value;
     },
-    failNext: (kind) => {
-      failure = kind;
-    },
     answerOnce: (kind, value) => {
       once[kind] = [...(once[kind] ?? []), value];
+    },
+    answerFetch: (name, answer) => {
+      fetchAnswers.set(name, answer);
+    },
+    failNextFetch: (kind) => {
+      fetchFailure = kind;
+    },
+    failNext: (kind) => {
+      failure = kind;
     },
     onTab: (hook) => {
       tabHook = hook;
@@ -122,18 +136,39 @@ export function fakeHelper(
         (c): c is Extract<Call, { method: "run" }> =>
           c.method === "run" && (kind === undefined || c.kind === kind),
       ),
+    fetches: (name) =>
+      calls.filter(
+        (c): c is FetchCall => c.method === "fetch" && (name === undefined || c.name === name),
+      ),
     tabs: () => calls.filter((c): c is Extract<Call, { method: "tab" }> => c.method === "tab"),
-    url: () => url,
     helper: {
       status: () => fake.status,
       onStatus: (given) => {
         handler = given;
       },
-      fetch: async () => {
-        throw new Error("The plugin must not fetch: reading is in-page code.");
+      fetch: async (request, options = {}) => {
+        const name = nameOf(request);
+        const form = new URLSearchParams(request.body ?? "");
+        calls.push({ method: "fetch", name, request, form, options: { ...options } });
+        if (fetchFailure !== null) {
+          const kind = fetchFailure;
+          fetchFailure = null;
+          if (kind === "lost") return { state: "unknown", commandId: "f1" };
+          throw new HelperError(kind);
+        }
+        const given = fetchAnswers.get(name);
+        const answer =
+          typeof given === "function" ? given(form) : (given ?? defaultAnswer(name, form));
+        if (answer === null) throw new HelperError("refused", `No fake answer for ${name}`);
+        return {
+          status: answer.status ?? 200,
+          statusText: "",
+          url: answer.url ?? request.url,
+          headers: {},
+          body: answer.body,
+        };
       },
       tab: async (target, options = {}) => {
-        url = target;
         calls.push({
           method: "tab",
           url: target,
@@ -159,7 +194,11 @@ export function fakeHelper(
           lose = false;
           return { state: "unknown", commandId: "c1" };
         }
-        const key = answerKey(kind, code, answers, once);
+        // The probe after a reload answers as the probe unless it was given its own.
+        const key =
+          kind === "reprobe" && !("reprobe" in answers) && (once["reprobe"]?.length ?? 0) === 0
+            ? "probe"
+            : kind;
         const queued = once[key]?.shift();
         if (queued !== undefined) return { value: queued };
         if (!(key in answers))

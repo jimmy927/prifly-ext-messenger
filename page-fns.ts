@@ -397,7 +397,8 @@ export async function pageThread(doc: Document, t: Table, a: ThreadArgs) {
   const messages = await pageGather(doc, win, t, a);
   await pageEmbed(win, messages, a);
   const name = doc.querySelector(t.threadTitle)?.textContent?.trim() ?? "";
-  return { version: a.version, name, messages };
+  const e2ee = (doc.location?.pathname ?? "").includes("/e2ee/");
+  return { version: a.version, name, e2ee, messages };
 }
 
 /** Puts the caret at the end of the composer, where the text goes. */
@@ -414,7 +415,16 @@ export function pageCaretAtEnd(doc: Document, box: HTMLElement): void {
   }
 }
 
-/** draft: the text into the composer, line by line; Enter is never pressed. */
+/** The thread's message box: the one inside the main region, else the last one on the page. */
+export function pageComposer(doc: Document, t: Table): HTMLElement | undefined {
+  const boxes = Array.from(doc.querySelectorAll<HTMLElement>(t.composer));
+  return boxes.find((b) => b.closest(t.main) !== null) ?? boxes.at(-1);
+}
+
+/**
+ * The text into the composer, line by line; nothing is submitted here. A box that already holds
+ * text (the reader's own unsent words) is left alone: sending would send those too.
+ */
 export async function pageDraft(
   doc: Document,
   t: Table,
@@ -428,9 +438,10 @@ export async function pageDraft(
   if (arrived !== "ok") return { version: a.version, filled: false, reason: "no-composer" };
   if (!pageAt(doc, a.nav.here))
     return { version: a.version, filled: false, reason: "wrong-thread" };
-  const boxes = Array.from(doc.querySelectorAll<HTMLElement>(t.composer));
-  const box = boxes.find((b) => b.closest(t.main) !== null) ?? boxes.at(-1);
+  const box = pageComposer(doc, t);
   if (box === undefined) return { version: a.version, filled: false, reason: "no-composer" };
+  if ((box.textContent ?? "").trim() !== "")
+    return { version: a.version, filled: false, reason: "box-not-empty" };
   box.focus();
   pageCaretAtEnd(doc, box);
   let ok = true;
@@ -443,11 +454,41 @@ export async function pageDraft(
   return { version: a.version, filled, reason: filled ? "" : "not-in-box" };
 }
 
-/** open: only gets the tab to the thread; no reading, no typing. */
-export async function pageOpen(doc: Document, _t: Table, a: { version: string; nav: Nav }) {
+/**
+ * Submits what is in the composer as a person would: a click on the thread's send button, else Enter
+ * on the box. Sent once the box is empty again (polled every 100 ms, `tries` times).
+ */
+export async function pageSubmit(doc: Document, t: Table, tries: number): Promise<boolean> {
   const win = doc.defaultView;
-  if (win === null) return { version: a.version, error: "no window" };
-  const arrived = await pageNavigate(doc, win, a.nav);
-  if (arrived === "reload") return { version: a.version, navigated: "reload" };
-  return { version: a.version, opened: arrived === "ok" };
+  const box = pageComposer(doc, t);
+  if (win === null || box === undefined) return false;
+  const buttons = Array.from(doc.querySelectorAll(`${t.main} ${t.sendButton}`));
+  const labelOf = (el: Element): string => (el.getAttribute("aria-label") ?? "").toLowerCase();
+  const button =
+    buttons.find((el) => t.labels.sendHint.some((label) => labelOf(el).includes(label))) ??
+    buttons.find((el) => t.labels.send.includes(labelOf(el)));
+  if (button !== undefined) (button as HTMLElement).click();
+  else {
+    const init = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true };
+    box.dispatchEvent(new win.KeyboardEvent("keydown", init));
+    box.dispatchEvent(new win.KeyboardEvent("keyup", init));
+  }
+  for (let i = 0; i < tries; i++) {
+    if ((box.textContent ?? "").trim() === "") return true;
+    await new Promise((done) => win.setTimeout(done, 100));
+  }
+  return (box.textContent ?? "").trim() === "";
+}
+
+/** send: goes to the thread, puts the text in its composer, then submits it. */
+export async function pageSend(
+  doc: Document,
+  t: Table,
+  a: { version: string; text: string; nav: Nav; submitTries: number },
+) {
+  const filled = await pageDraft(doc, t, a);
+  if ("navigated" in filled) return filled;
+  if (!filled.filled) return { ...filled, sent: false };
+  const sent = await pageSubmit(doc, t, a.submitTries);
+  return { version: a.version, filled: true, sent, reason: sent ? "" : "not-sent" };
 }

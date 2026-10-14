@@ -5,9 +5,6 @@ import { join } from "node:path";
 import type { Message, PictureRef } from "./results";
 import { E2EE_THREAD_URL, THREAD_URL } from "./selectors";
 
-export const INLINE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-export type InlineType = (typeof INLINE_TYPES)[number];
-
 export function threadUrl(id: string, e2ee: boolean): string {
   return `${e2ee ? E2EE_THREAD_URL : THREAD_URL}${encodeURIComponent(id)}`;
 }
@@ -75,13 +72,5 @@ export function transcript(messages: Message[], saved: Map<PictureRef, Saved> = 
       const lines = [message.text, ...pictureLines(message, saved)].filter((line) => line !== "");
       return `${head(message)}: ${lines.join("\n")}`;
     })
-    .join("\n");
-}
-
-/** The same, every line quoted with `> `, for a prompt. */
-export function quoted(messages: Message[], saved: Map<PictureRef, Saved> = new Map()): string {
-  return transcript(messages, saved)
-    .split("\n")
-    .map((line) => `> ${line}`)
     .join("\n");
 }

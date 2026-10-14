@@ -3,24 +3,36 @@
  * `{state: "unknown"}`, a rejection with a `HelperError`) into one small result the rest of the
  * plugin switches on, keeps the one background tab, and sets the pace once.
  *
+ * Two lanes: page code in the tab runs in `facebook.com`; requests to Facebook's internal API
+ * (`fetch`, with the browser's cookies) run in `facebook.com:api`. A tab waiting on a browser does not
+ * hold up a plain request, and each lane has its own pace.
+ *
  * The Helper's `tab` only FINDS an open tab matching the URL, else creates one; it never navigates.
  * So the tab is always asked for `/messages/` (any messages page counts) and never for a thread:
  * moving to a conversation is done by the code string itself (`pageGoTo`), and when that had to do a
  * full page load the code answers `{navigated: "reload"}` and is run once more here.
  *
  * Commands that must run on the page they navigated to are run one at a time (`sequence`), so another
- * flow cannot move the tab between a fill's tab call and its code.
+ * flow cannot move the tab between a send's tab call and its code.
  *
- * The Helper's types are not in `@prifly/extension-api` yet: `helper-types.ts` holds them, and
- * `api.helper` is read as a field that may be absent.
+ * `api.helper` is a field that may be absent (a prifly that predates the Helper).
  */
 
-import type { ExtensionApi } from "@prifly/extension-api";
-import type { ExtensionHelperApi, ExtensionHelperStatus } from "./helper-types";
+import type {
+  ExtensionApi,
+  ExtensionHelperApi,
+  ExtensionHelperStatus,
+  HelperFetchRequest,
+  HelperFetchResponse,
+} from "@prifly/extension-api";
 import { BASE_URL } from "./selectors";
 
-/** All of this plugin's calls share one lane, so they are paced as one person would be. */
+/** The lane of the page code in the tab, paced as one person would be. */
 export const SITE = "facebook.com";
+/** The lane of the internal API requests. */
+export const API_SITE = "facebook.com:api";
+export const TAB_PACE = { gapMs: 4000, jitter: 0.5, maxPerHour: 60 };
+export const API_PACE = { gapMs: 2000, jitter: 0.5, maxPerHour: 120 };
 
 export type FailKind =
   | "not-paired"
@@ -29,7 +41,12 @@ export type FailKind =
   | "timeout"
   | "unknown"
   | "other";
-export type Outcome = { ok: true; value: unknown } | { ok: false; kind: FailKind; message: string };
+export type Failure = { ok: false; kind: FailKind; message: string };
+export type Outcome = { ok: true; value: unknown } | Failure;
+
+/** A fetch's answer, as the rest of the plugin reads it. */
+export type Fetched = { status: number; url: string; body: string };
+export type FetchOutcome = { ok: true; value: Fetched } | Failure;
 
 /** Why the Helper cannot be used now, or "ready". */
 export type Readiness =
@@ -57,17 +74,19 @@ export type Calls = {
 
 export type Helper = Calls & {
   readiness(): Readiness;
+  /** "Chrome 154": the connected browser; "" when none is. */
+  browser(): string;
   /** One handler; a second call replaces it. */
   onStatus(handler: () => void): void;
+  /** A request with the browser's cookies, in the API lane. A send is never sent twice. */
+  fetch(request: HelperFetchRequest, options: { retry: "safe" | "never" }): Promise<FetchOutcome>;
   /** Runs `body` with nothing else of this plugin touching the tab until it ends. */
   sequence<T>(body: (calls: Calls) => Promise<T>): Promise<T>;
 };
 
-type WithHelper = ExtensionApi & { helper?: ExtensionHelperApi };
-
 const KINDS: readonly string[] = ["not-paired", "offline", "no-user-scripts", "timeout"];
 
-function failure(caught: unknown): Outcome {
+function failure(caught: unknown): Failure {
   const found =
     typeof caught === "object" && caught !== null ? (caught as Record<string, unknown>) : {};
   const kind = typeof found["kind"] === "string" ? found["kind"] : "other";
@@ -75,7 +94,8 @@ function failure(caught: unknown): Outcome {
   return { ok: false, kind: KINDS.includes(kind) ? (kind as FailKind) : "other", message };
 }
 
-const LOST: Outcome = { ok: false, kind: "unknown", message: "The browser's answer was lost." };
+const LOST: Failure = { ok: false, kind: "unknown", message: "The browser's answer was lost." };
+const NONE: Failure = { ok: false, kind: "not-paired", message: "No prifly Helper." };
 
 function isUnknown(value: unknown): boolean {
   return (
@@ -93,7 +113,9 @@ function wantsReload(value: unknown): boolean {
   );
 }
 
-const NONE: Outcome = { ok: false, kind: "not-paired", message: "No prifly Helper." };
+function fetched(answer: HelperFetchResponse): Fetched {
+  return { status: answer.status, url: answer.url, body: answer.body ?? "" };
+}
 
 class Link implements Helper {
   private readonly helper: ExtensionHelperApi | undefined;
@@ -119,8 +141,26 @@ class Link implements Helper {
     return now.userScripts ? "ready" : "no-user-scripts";
   }
 
+  browser(): string {
+    return this.status()?.browser ?? "";
+  }
+
   onStatus(handler: () => void): void {
     this.helper?.onStatus(handler);
+  }
+
+  async fetch(
+    request: HelperFetchRequest,
+    options: { retry: "safe" | "never" },
+  ): Promise<FetchOutcome> {
+    if (this.helper === undefined) return NONE;
+    try {
+      const answer = await this.helper.fetch(request, { site: API_SITE, retry: options.retry });
+      if (isUnknown(answer) || !("status" in answer)) return LOST;
+      return { ok: true, value: fetched(answer) };
+    } catch (caught) {
+      return failure(caught);
+    }
   }
 
   /** One at a time, in the order asked; a failure of one does not stop the next. */
@@ -191,10 +231,11 @@ class Link implements Helper {
 }
 
 export function createHelper(api: ExtensionApi): Helper {
-  const helper = (api as WithHelper).helper;
+  const helper = api.helper;
   if (helper !== undefined) {
     try {
-      helper.pace(SITE, { gapMs: 4000, jitter: 0.5, maxPerHour: 60 });
+      helper.pace(SITE, TAB_PACE);
+      helper.pace(API_SITE, API_PACE);
     } catch (caught) {
       api.log("pace_failed", {
         message: caught instanceof Error ? caught.message : String(caught),

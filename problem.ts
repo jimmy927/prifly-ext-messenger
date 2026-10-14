@@ -1,75 +1,58 @@
 /**
- * What stands between the reader and their conversations right now, as the one setup row the
- * chooser shows and the hint on the launcher's glow. The plugin never answers a checkpoint or a PIN
- * itself: the row only brings the tab to the front.
+ * What stands between the reader and their conversations right now, as a line for a tool's error and
+ * for the status line. The plugin never answers a checkpoint or a PIN itself.
+ *
+ * A PIN prompt blocks only the end-to-end encrypted chats, which are read in the page: the list and
+ * the unencrypted chats go through Facebook's API and still work.
  */
 
 import type { Readiness } from "./helper";
 import type { ProbeState } from "./results";
 
-export type SetupKey =
-  | "setup:helper"
-  | "setup:user-scripts"
-  | "setup:sign-in"
-  | "setup:checkpoint"
-  | "setup:pin"
-  | "setup:retry";
+export type ProblemKey = "helper" | "user-scripts" | "sign-in" | "checkpoint" | "pin";
 
 export type Problem = {
-  key: SetupKey;
+  key: ProblemKey;
+  /** One line, also the status line. */
   title: string;
   detail: string;
-  /** Picking the row brings the Messenger tab to the front. */
-  opensTab: boolean;
 };
 
-export const SETUP_KEYS: readonly string[] = [
-  "setup:helper",
-  "setup:user-scripts",
-  "setup:sign-in",
-  "setup:checkpoint",
-  "setup:pin",
-  "setup:retry",
-];
-
 const HELPER: Problem = {
-  key: "setup:helper",
+  key: "helper",
   title: "Set up the prifly Helper",
   detail:
-    "Messenger is read in your own browser tab through the prifly Helper: install it in Chrome or Edge and pair it in Settings → Browser Helper.",
-  opensTab: false,
+    "Messenger is read in your own browser through the prifly Helper: install it in Chrome or Edge and pair it in Settings → Browser Helper.",
 };
 
 const SCRIPTS: Problem = {
-  key: "setup:user-scripts",
+  key: "user-scripts",
   title: "Switch on user scripts for the prifly Helper",
   detail:
-    "In your browser, open the Helper on the extensions page and switch on Allow user scripts, then open this again.",
-  opensTab: false,
+    "In your browser, open the Helper on the extensions page and switch on Allow user scripts.",
+};
+
+export const PIN: Problem = {
+  key: "pin",
+  title: "Enter your Messenger PIN in the Helper's tab",
+  detail:
+    "End-to-end encrypted chats can be read only once you type the PIN of your encrypted chats in the Messenger tab yourself. prifly never does.",
 };
 
 const BY_ACCESS: Record<ProbeState, Problem | null> = {
   "signed-in": null,
   "signed-out": {
-    key: "setup:sign-in",
-    title: "Sign in to Messenger in your browser",
-    detail: "Picking this opens Messenger in your browser; sign in there however you normally do.",
-    opensTab: true,
+    key: "sign-in",
+    title: "Sign in to Facebook in your browser",
+    detail:
+      "Sign in to facebook.com in the browser the Helper is paired with, however you normally do.",
   },
   checkpoint: {
-    key: "setup:checkpoint",
-    title: "Messenger wants you to confirm it is you",
-    detail:
-      "Picking this opens the tab; answer Facebook's check yourself. prifly never answers it.",
-    opensTab: true,
+    key: "checkpoint",
+    title: "Facebook wants you to confirm it is you",
+    detail: "Answer Facebook's check in your browser yourself. prifly never answers it.",
   },
-  "pin-needed": {
-    key: "setup:pin",
-    title: "Enter your Messenger PIN in the browser",
-    detail:
-      "Picking this opens the tab; type the PIN of your encrypted chats yourself. prifly never does.",
-    opensTab: true,
-  },
+  "pin-needed": PIN,
 };
 
 export function problemOf(readiness: Readiness, access: ProbeState | "unknown"): Problem | null {

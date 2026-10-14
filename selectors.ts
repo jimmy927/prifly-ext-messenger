@@ -20,6 +20,10 @@ export const LABELS = {
   notUnread: ["mark as unread", "markera som oläst"],
   /** A message row that is the reader's own. */
   mine: ["you sent", "you:", "du skickade", "du:"],
+  /** The send button's accessible name: the hint first, matched with "contains". */
+  sendHint: ["press enter to send", "tryck på enter för att skicka"],
+  /** The send button's accessible name, matched whole. */
+  send: ["send", "skicka"],
   /** The end-to-end encryption restore prompt that asks for the reader's PIN. */
   pin: [
     "enter your pin",
@@ -55,6 +59,8 @@ export const SELECTORS = {
   checkpointPaths: ["/checkpoint/", "/challenge/", "/two_step_verification/"],
   /** The message composer: a Lexical editor. */
   composer: '[role="textbox"][contenteditable="true"]',
+  /** Buttons of the main region, among which the thread's send button. */
+  sendButton: '[role="button"][aria-label]',
   /** The main region of the page, where the open thread and its composer live. */
   main: '[role="main"]',
   /** What the thread read waits for before it runs. */
@@ -91,6 +97,8 @@ export const LIMITS = {
   navTries: 50,
   /** Scrolls back at most, whatever the thread. */
   maxScrolls: 25,
+  /** Polls of 100 ms for the composer to empty after a send: 5 s. */
+  submitTries: 50,
 };
 
 /** What is sent into the tab with every code string. */

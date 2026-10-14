@@ -1,1 +1,8 @@
-Messenger: the `messenger_threads`, `messenger_thread` and `messenger_send` tools reach the reader's own Facebook Messenger through their browser. Every send is only a draft: the reader approves it from a chip on this session and presses Enter in Messenger themselves, so never tell them it was sent and never send the same text again. Each read goes through the reader's real browser tab, slowly and paced: read the one conversation you need, never loop over many, and never read in order to monitor.
+## Facebook Messenger
+
+The `messenger_threads`, `messenger_thread` and `messenger_send` tools reach the reader's own Facebook Messenger through their browser.
+
+- **Reads run at once.** Use `messenger_threads` to find a conversation and `messenger_thread` to read it. Read only the conversations the task needs.
+- **End-to-end encrypted chats** are read in the reader's Messenger tab, one per call and paced, so they are slower. The tool says when a chat is end-to-end encrypted; tell the reader when it matters. If it asks for the Messenger PIN, the reader types it in the Helper's tab themselves.
+- **Sending:** `messenger_send` shows the reader a confirm card with the recipient and the exact text, and sends on their click. Write the text exactly as it should go out. If the answer is "Not done: you cancelled", nothing was sent: do not send it again unless the reader asks. Report what was sent from the tool's answer.
+- **Never** loop over conversations to monitor them, poll for new messages, or send to many people: one message per request from the reader.

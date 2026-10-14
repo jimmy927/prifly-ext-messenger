@@ -2,6 +2,10 @@
  * The code strings sent into the reader's Facebook tab (`api.helper.run`, MAIN world). They are data:
  * a Messenger change is a new release of this plugin, never a change to the Helper.
  *
+ * The page is used only for what Facebook's API (`web.ts`) cannot do: the probe (signed in,
+ * checkpoint, PIN), the tokens the API needs, end-to-end encrypted chats (read and send), and the
+ * list from the left rail when the API fails.
+ *
  * Each string is a self-contained `(async () => { ... })()`. The functions of `page-fns.ts` are put
  * in with `fn.toString()`, the inputs are embedded as JSON, and the value it ends in is plain JSON
  * stamped with `version`. The first line is a comment naming the kind, which the tests' fake Helper
@@ -18,6 +22,7 @@ import {
   type Nav,
   pageAt,
   pageCaretAtEnd,
+  pageComposer,
   pageDraft,
   pageEmbed,
   pageFetchImage,
@@ -29,12 +34,13 @@ import {
   pageMessage,
   pageMessages,
   pageNavigate,
-  pageOpen,
   pagePin,
   pageProbe,
   pageReprobe,
+  pageSend,
   pageSleep,
   pageState,
+  pageSubmit,
   pageTexts,
   pageThread,
   pageThreadOf,
@@ -44,11 +50,13 @@ import {
   pageVisible,
   type ThreadArgs,
 } from "./page-fns";
+import { pageTokens } from "./page-tokens";
 import { BASE_URL, LIMITS, REQUESTS_URL, SELECTORS, TABLE } from "./selectors";
+import { DOC_NAMES } from "./web";
 
-export const PAGE_VERSION = "2026-10-a";
+export const PAGE_VERSION = "2026-10-b";
 
-export type CodeKind = "probe" | "reprobe" | "threads" | "thread" | "draft" | "open";
+export type CodeKind = "probe" | "reprobe" | "threads" | "thread" | "send" | "tokens";
 
 type PageFn = (...args: never[]) => unknown;
 
@@ -154,20 +162,24 @@ export function threadCode(
   return build("thread", pageThread, helpers, args);
 }
 
-/** `{filled: boolean}`: goes to the conversation, then the text in its composer, Enter never pressed. */
-export function draftCode(
+/**
+ * `{filled, sent, reason}`: goes to the conversation, puts the text in its composer and submits it.
+ * Only for end-to-end encrypted chats, whose messages exist only in the page; only after the reader
+ * confirmed the exact text.
+ */
+export function sendCode(
   text: string,
   id: string,
   e2ee: boolean,
   tries = LIMITS.navTries,
+  submitTries = LIMITS.submitTries,
 ): string {
-  const helpers = [...NAV_HELPERS, pageCaretAtEnd];
+  const helpers = [...NAV_HELPERS, pageCaretAtEnd, pageComposer, pageDraft, pageSubmit];
   const nav = { ...threadNav(id, e2ee, SELECTORS.composer), tries };
-  return build("draft", pageDraft, helpers, { version: PAGE_VERSION, text, nav });
+  return build("send", pageSend, helpers, { version: PAGE_VERSION, text, nav, submitTries });
 }
 
-/** Only gets the tab to the conversation. */
-export function openCode(id: string, e2ee: boolean): string {
-  const nav = threadNav(id, e2ee, SELECTORS.messageArea);
-  return build("open", pageOpen, NAV_HELPERS, { version: PAGE_VERSION, nav });
+/** `{fb_dtsg, lsd, userId, docIds: {name: id}}`, read from the page; no navigation. */
+export function tokensCode(): string {
+  return build("tokens", pageTokens, [], { version: PAGE_VERSION, docNames: DOC_NAMES });
 }

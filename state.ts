@@ -1,73 +1,28 @@
 /**
  * What the plugin keeps between runs, in `state.json` in its folder: the conversations last read and
- * when, the ones the reader said never to start a session from, which sessions are linked to which
- * conversation, and the replies sessions drafted that wait for the reader. Read tolerantly: a file
- * that is missing or damaged starts empty, never stops the plugin.
+ * when, and which conversations turned out to be end-to-end encrypted. Read tolerantly: a file that
+ * is missing or damaged starts empty, never stops the plugin; fields an older version wrote (drafts,
+ * links, ignored) are dropped.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Folder, parseRow, type ThreadRow } from "./results";
 
-export type Draft = {
-  id: string;
-  /** The full id of the session that wrote it. */
-  session: string;
-  thread: string;
-  name: string;
-  text: string;
-  at: number;
-};
-
 export type State = {
   threads: ThreadRow[];
   /** When `threads` was read, epoch ms; 0 before the first read. */
   readAt: number;
-  ignored: string[];
-  /** Conversation id to the ids of the sessions linked to it. */
-  links: Record<string, string[]>;
-  drafts: Draft[];
+  /** Ids of conversations known to be end-to-end encrypted, so they go to the page at once. */
+  e2ee: string[];
 };
 
 export function emptyState(): State {
-  return { threads: [], readAt: 0, ignored: [], links: {}, drafts: [] };
+  return { threads: [], readAt: 0, e2ee: [] };
 }
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
-}
-
-function parseLinks(value: unknown): Record<string, string[]> {
-  if (typeof value !== "object" || value === null) return {};
-  const out: Record<string, string[]> = {};
-  for (const [thread, sessions] of Object.entries(value)) {
-    const list = strings(sessions);
-    if (list.length > 0) out[thread] = list;
-  }
-  return out;
-}
-
-function parseDrafts(value: unknown): Draft[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown) => {
-    const found = (typeof item === "object" && item !== null ? item : {}) as Record<
-      string,
-      unknown
-    >;
-    const { id, session, thread, name, text, at } = found;
-    if (typeof id !== "string" || typeof session !== "string") return [];
-    if (typeof thread !== "string" || typeof text !== "string") return [];
-    return [
-      {
-        id,
-        session,
-        thread,
-        name: typeof name === "string" ? name : thread,
-        text,
-        at: Number(at) || 0,
-      },
-    ];
-  });
 }
 
 function folderOf(item: unknown): Folder {
@@ -84,9 +39,7 @@ export function parseState(value: unknown): State {
       ? found["threads"].flatMap((item: unknown) => parseRow(item, folderOf(item)) ?? [])
       : [],
     readAt: Number(found["readAt"]) || 0,
-    ignored: strings(found["ignored"]),
-    links: parseLinks(found["links"]),
-    drafts: parseDrafts(found["drafts"]),
+    e2ee: strings(found["e2ee"]),
   };
 }
 

@@ -1,6 +1,6 @@
 /**
  * What the page code returns, read tolerantly: it crosses a boundary, so one odd value is repaired
- * or dropped, never allowed to blank the board. A result that is not even an object of the right
+ * or dropped, never allowed to blank the list. A result that is not even an object of the right
  * shape reads as null, and the caller treats that as a failed read.
  */
 
@@ -38,8 +38,15 @@ export type Message = {
   text: string;
   images: PictureRef[];
 };
-export type ThreadRead = { name: string; messages: Message[] };
-export type DraftResult = { filled: boolean; reason: string };
+/** A conversation read; `e2ee` when it is end-to-end encrypted (read in the page). */
+export type ThreadRead = { name: string; e2ee: boolean; messages: Message[] };
+export type SendResult = { filled: boolean; sent: boolean; reason: string };
+export type Tokens = {
+  fbDtsg: string;
+  lsd: string;
+  userId: string;
+  docIds: Record<string, string>;
+};
 
 const STATES: readonly string[] = ["signed-in", "signed-out", "checkpoint", "pin-needed"];
 
@@ -134,11 +141,32 @@ export function parseThread(value: unknown): ThreadRead | null {
   const found = record(value);
   const list = found?.["messages"];
   if (found === null || !Array.isArray(list)) return null;
-  return { name: text(found["name"]), messages: list.flatMap((m) => parseMessage(m) ?? []) };
+  return {
+    name: text(found["name"]),
+    e2ee: found["e2ee"] === true,
+    messages: list.flatMap((m) => parseMessage(m) ?? []),
+  };
 }
 
-export function parseDraft(value: unknown): DraftResult | null {
+export function parseSend(value: unknown): SendResult | null {
   const found = record(value);
   if (found === null || typeof found["filled"] !== "boolean") return null;
-  return { filled: found["filled"], reason: text(found["reason"]) };
+  return { filled: found["filled"], sent: found["sent"] === true, reason: text(found["reason"]) };
+}
+
+/**
+ * Tokens need `fb_dtsg`, `lsd` and the user id (a signed-out page says "0"); a doc id that is not
+ * all digits is dropped.
+ */
+export function parseTokens(value: unknown): Tokens | null {
+  const found = record(value);
+  const fbDtsg = text(found?.["fb_dtsg"]);
+  const lsd = text(found?.["lsd"]);
+  const userId = text(found?.["userId"]);
+  if (fbDtsg === "" || lsd === "" || userId === "" || userId === "0") return null;
+  const docIds: Record<string, string> = {};
+  for (const [name, id] of Object.entries(record(found?.["docIds"]) ?? {})) {
+    if (/^[0-9]{6,}$/.test(text(id))) docIds[name] = text(id);
+  }
+  return { fbDtsg, lsd, userId, docIds };
 }

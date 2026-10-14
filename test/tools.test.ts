@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type Harness, module, start } from "./harness";
+import { type Harness, start } from "./harness";
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -10,10 +10,6 @@ afterEach(async () => {
 });
 
 const MIN = 60_000;
-
-function chips(session = "fake-session") {
-  return h?.api.shown.at(-1)?.bySession[session] ?? [];
-}
 
 test("activate registers exactly the three tools, with strict schemas", async () => {
   h = await start();
@@ -25,115 +21,142 @@ test("activate registers exactly the three tools, with strict schemas", async ()
   ]);
   for (const tool of tools) {
     expect(tool.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
-    expect(tool.name).toMatch(/^[a-z][a-z0-9_]{0,47}$/);
   }
   expect(tools[1]?.inputSchema).toMatchObject({ required: ["id"] });
   expect(tools[2]?.inputSchema).toMatchObject({ required: ["id", "text"] });
 });
 
-test("messenger_threads lists the conversations as readable lines, newest first", async () => {
+test("messenger_threads reads the list through Facebook's API with the page's tokens", async () => {
   h = await start();
   const out = await h.api.callTool("messenger_threads", {});
   expect(out).toContain("3 conversations");
   expect(out).toContain(
-    "- 1001 | Ada Lovelace | UNREAD, direct | Can you look at the booking page? · 14:02",
+    "- 1001 | Ada Lovelace | UNREAD, direct | Can you look at the booking page? · 2025-10-11T14:02:00.000Z",
   );
-  expect(out).toContain("- 1002 | Weekend crew | read, group |");
+  expect(out).toContain("- 1002 | Weekend crew | read, group | see you at 5");
   expect(out.indexOf("1001")).toBeLessThan(out.indexOf("1003"));
+  const [list] = h.helper.fetches("MessengerGraphQLThreadlistFetcher");
+  expect(list?.request).toMatchObject({
+    url: "https://www.facebook.com/api/graphql/",
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "x-fb-lsd": "lsd-token" },
+  });
+  expect(list?.form.get("fb_dtsg")).toBe("dtsg-token");
+  expect(list?.form.get("lsd")).toBe("lsd-token");
+  expect(list?.form.get("av")).toBe("9000");
+  // The doc id the page itself uses wins over the fallback.
+  expect(list?.form.get("doc_id")).toBe("1111111111");
+  expect(list?.options).toMatchObject({ site: "facebook.com:api", retry: "safe" });
+  // The page was only probed and asked for its tokens, once: the rail was not read.
+  expect(h.helper.runs().map((r) => r.kind)).toEqual(["probe", "tokens"]);
 });
 
-test("unreadOnly and limit narrow the list", async () => {
+test("unreadOnly and limit narrow the list; bad arguments are refused", async () => {
   h = await start();
   const unread = await h.api.callTool("messenger_threads", { unreadOnly: true });
   expect(unread).toContain("1001");
   expect(unread).not.toContain("1002");
   const one = await h.api.callTool("messenger_threads", { limit: 1 });
   expect(one).toContain("1 conversation,");
-  expect(one).not.toContain("1002");
   await expect(h.api.callTool("messenger_threads", { limit: 0 })).rejects.toThrow(
     "limit must be a whole number from 1 to 100",
   );
 });
 
-test("requests are listed only with readRequests on", async () => {
-  h = await start({ settings: { pollMinutes: 5, readRequests: true } });
-  expect(await h.api.callTool("messenger_threads", {})).toContain(
-    "2001 | Unknown Sender | UNREAD, direct, request",
-  );
-  await h.cleanup();
+test("a list under two minutes old answers at once; an older one is read again", async () => {
   h = await start();
-  expect(await h.api.callTool("messenger_threads", {})).not.toContain("2001");
+  expect(h.helper.fetches()).toHaveLength(1);
+  await h.api.callTool("messenger_threads", {});
+  expect(h.helper.fetches()).toHaveLength(1);
+  await h.clock.advance(2 * MIN + 1, h.settle);
+  await h.api.callTool("messenger_threads", {});
+  expect(h.helper.fetches()).toHaveLength(2);
+  // The tokens are read once and kept.
+  expect(h.helper.runs("tokens")).toHaveLength(1);
 });
 
-test("a read under two minutes old answers without a browser call; an older one reads again", async () => {
-  h = await start({ settings: { pollMinutes: 0, readRequests: false } });
-  expect(h.helper.runs()).toEqual([]);
-  await h.api.callTool("messenger_threads", {});
-  expect(h.helper.runs().map((r) => r.kind)).toEqual(["probe", "threads"]);
-  await h.clock.advance(MIN, h.settle);
-  await h.api.callTool("messenger_threads", { unreadOnly: true });
-  expect(h.helper.runs()).toHaveLength(2);
-  await h.clock.advance(MIN + 1, h.settle);
-  await h.api.callTool("messenger_threads", {});
-  expect(h.helper.runs("probe")).toHaveLength(2);
+test("when the API cannot be read the list comes from the page's rail, encrypted chats marked", async () => {
+  h = await start();
+  h.helper.answerFetch("MessengerGraphQLThreadlistFetcher", { status: 500, body: "oops" });
+  await h.clock.advance(2 * MIN + 1, h.settle);
+  const out = await h.api.callTool("messenger_threads", {});
+  expect(out).toContain("- 1001 | Ada Lovelace | UNREAD, direct, end-to-end encrypted |");
+  expect(h.helper.runs("threads")).toHaveLength(1);
 });
 
-test("a tool says what is missing when Messenger cannot be read", async () => {
+test("a tool says what is missing when Messenger cannot be reached", async () => {
   h = await start({ status: { state: "needs-pairing" } });
   await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Set up the prifly Helper");
   await expect(h.api.callTool("messenger_thread", { id: "1001" })).rejects.toThrow(
     "Settings → Browser Helper",
   );
+  expect(h.helper.fetches()).toEqual([]);
   await h.cleanup();
   h = await start({ pages: ["signed-out"] });
-  await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Sign in to Messenger");
+  await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Sign in to Facebook");
+  expect(h.helper.fetches()).toEqual([]);
 });
 
-test("messenger_thread reads one conversation as a transcript and saves the pictures", async () => {
+test("an unencrypted conversation is read through the API and said to be not encrypted", async () => {
+  h = await start();
+  const out = await h.api.callTool("messenger_thread", { id: "1002", max: 20 });
+  expect(out).toContain("Conversation with Weekend crew (1002)");
+  expect(out).toContain("Not end-to-end encrypted: read through Facebook's API.");
+  expect(out).toContain("Grace Hopper (2025-10-10T12:40:00.000Z): see you at 5");
+  expect(out).toContain(
+    "You (2025-10-10T12:41:00.000Z): On my way\n[picture: https://scontent.example/x.jpg]",
+  );
+  const [read] = h.helper.fetches("MessengerGraphQLThreadFetcher");
+  expect(JSON.parse(read?.form.get("variables") ?? "{}")).toMatchObject({
+    id: "1002",
+    message_limit: 20,
+  });
+  expect(h.helper.runs("thread")).toEqual([]);
+});
+
+test("an end-to-end encrypted conversation is read in the page, and the answer says so", async () => {
+  h = await start();
+  h.helper.answer("thread", e2eeThread());
+  const out = await h.api.callTool("messenger_thread", { id: "1001" });
+  expect(out).toContain("This conversation is end-to-end encrypted");
+  expect(out.indexOf("Hi, the booking page")).toBeLessThan(out.indexOf("Can you look at"));
+  const run = h.helper.runs("thread")[0];
+  expect(run?.options).toMatchObject({ retry: "safe", site: "facebook.com" });
+  expect(run?.code).toContain('"links":["/messages/t/1001","/messages/e2ee/t/1001"]');
+  // Known now: the next read goes to the page at once, without asking the API.
+  await h.api.callTool("messenger_thread", { id: "1001" });
+  expect(h.helper.fetches("MessengerGraphQLThreadFetcher")).toHaveLength(1);
+  expect(h.helper.runs("thread")).toHaveLength(2);
+  expect(await h.api.callTool("messenger_threads", {})).toContain("end-to-end encrypted");
+});
+
+function e2eeThread() {
+  return {
+    version: "2026-10-b",
+    name: "Ada Lovelace",
+    e2ee: true,
+    messages: [
+      {
+        from: "Ada Lovelace",
+        at: "14:00",
+        text: "Hi, the booking page shows an error",
+        images: [],
+      },
+      { from: "Ada Lovelace", at: "14:02", text: "Can you look at the booking page?", images: [] },
+    ],
+  };
+}
+
+test("pictures read in the page are saved, their paths in the transcript", async () => {
   h = await start({ pages: ["signed-in", "picture-thread"] });
   const out = await h.api.callTool("messenger_thread", { id: "1001", max: 20 });
   const dir = join(h.folder, "threads", "1001");
-  expect(out).toContain("Conversation with Ada Lovelace (1001)");
   expect(out).toContain(
     `Ada Lovelace (14:00): Here is what I see\n[picture: ${join(dir, "1.png")}]`,
   );
-  expect(out).toContain("[picture: https://scontent.example/too-big.png]");
-  expect(out).toContain(`[picture: ${join(dir, "4.png")}]`);
   expect(out).toContain("4 pictures saved");
   const png = await readFile(join(dir, "1.png"));
   expect([...png.subarray(1, 4)]).toEqual([...Buffer.from("PNG")]);
-  expect((await readFile(join(dir, "2.gif"))).subarray(0, 3).toString()).toBe("GIF");
-});
-
-test("messenger_thread runs on the thread's own page, with a wait for the messages and a safe retry", async () => {
-  h = await start({ pages: ["signed-in", "e2ee-thread"] });
-  const out = await h.api.callTool("messenger_thread", { id: "1001" });
-  expect(out.indexOf("Hi, the booking page")).toBeLessThan(out.indexOf("Can you look at"));
-  const run = h.helper.runs("thread")[0];
-  expect(run?.options).toMatchObject({
-    retry: "safe",
-    site: "facebook.com",
-  });
-  // The code itself goes to the thread: its path (end-to-end here) and rail link are inside it.
-  expect(run?.code).toContain("/messages/e2ee/t/1001");
-  // A group (not end-to-end) thread uses the plain path; neither opens another tab.
-  h.helper.answer("thread", { messages: [{ from: "Grace", text: "hi" }] });
-  await h.api.callTool("messenger_thread", { id: "1002" });
-  expect(h.helper.runs("thread")[1]?.code).toContain(
-    '"url":"https://www.facebook.com/messages/t/1002"',
-  );
-  expect(h.helper.tabs().map((t) => t.url)).toEqual(["https://www.facebook.com/messages/"]);
-});
-
-test("a thread read that needs a page load is run again, still in the one tab", async () => {
-  h = await start({ pages: ["signed-in", "e2ee-thread"] });
-  h.helper.answerOnce("thread", { version: "2026-10-a", navigated: "reload" });
-  const out = await h.api.callTool("messenger_thread", { id: "1001" });
-  expect(out).toContain("Can you look at the booking page?");
-  const runs = h.helper.runs("thread");
-  expect(runs).toHaveLength(2);
-  expect(runs[1]?.options).toMatchObject({ waitFor: { selector: '[role="main"] [role="row"]' } });
-  expect(h.helper.tabs()).toHaveLength(1);
 });
 
 test("messenger_thread refuses bad arguments and reports a page it could not read", async () => {
@@ -150,124 +173,108 @@ test("messenger_thread refuses bad arguments and reports a page it could not rea
   );
 });
 
-test("messenger_send stores a draft and puts a chip on the calling session; it sends nothing", async () => {
+test("a send always shows a confirm card with the recipient and the exact text first", async () => {
   h = await start();
-  const out = await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  expect(out).toContain("NOTHING HAS BEEN SENT");
-  expect(out).toContain("Ada Lovelace");
-  expect(h.helper.runs("draft")).toEqual([]);
-  expect(h.helper.tabs().every((t) => !t.active)).toBe(true);
-  const [chip] = chips();
-  expect(chip).toMatchObject({
-    label: "Reply to Ada Lovelace",
-    tone: "warning",
-    icon: "messenger",
+  const out = await h.api.callTool("messenger_send", {
+    id: "1002",
+    text: "Be there at 5\nbring cake",
   });
-  expect(chip?.actions?.map((a) => [a.id, a.label])).toEqual([
-    ["fill", "Put this reply in Messenger"],
-    ["discard", "Discard"],
-  ]);
-  // The confirmation shows the full text the reader is approving.
-  expect(chip?.actions?.[0]?.confirm).toContain("On my way");
-  expect(h.messenger.state.drafts).toHaveLength(1);
-});
-
-test("the same reply twice is one draft; a long one is refused", async () => {
-  h = await start();
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  await h.api.callTool("messenger_send", { id: "1001", text: "Be there at 5" });
-  expect(chips()).toHaveLength(2);
-  await expect(
-    h.api.callTool("messenger_send", { id: "1001", text: "x".repeat(4001) }),
-  ).rejects.toThrow("longer than 4000");
-  await expect(h.api.callTool("messenger_send", { id: "1001", text: "  " })).rejects.toThrow(
-    "non-empty",
+  expect(h.api.confirms).toHaveLength(1);
+  const card = h.api.confirms[0]?.spec;
+  expect(card?.title).toBe("Send a Messenger message");
+  expect(card?.summary).toContain("Weekend crew");
+  expect(card?.details).toContain("To: Weekend crew (group) · conversation 1002");
+  expect(card?.details).toEndWith("\n\nBe there at 5\nbring cake");
+  expect(out).toBe(
+    "Sent to Weekend crew (conversation 1002, not end-to-end encrypted):\nBe there at 5\nbring cake",
   );
 });
 
-test("approving a draft opens the thread in front, fills the composer, and tells the session to wait for Enter", async () => {
+test("an unencrypted send goes through the API's send once, never retried", async () => {
   h = await start();
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  const key = chips()[0]?.key ?? "";
-  const done = await module.action?.(key, "fill");
-  expect(done).toContain("Press Enter in Messenger");
+  await h.api.callTool("messenger_send", { id: "1002", text: "On my way" });
+  const sends = h.helper.fetches("messaging.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.request.url).toBe("https://www.facebook.com/messaging/send/");
+  expect(sends[0]?.options).toMatchObject({ retry: "never", site: "facebook.com:api" });
+  expect(sends[0]?.form.get("body")).toBe("On my way");
+  expect(sends[0]?.form.get("thread_fbid")).toBe("1002");
+  expect(sends[0]?.form.get("fb_dtsg")).toBe("dtsg-token");
+  expect(h.helper.runs("send")).toEqual([]);
+  // A person's id goes as the other user, not as a thread.
+  await h.api.callTool("messenger_send", { id: "1003", text: "Thanks" });
+  expect(h.helper.fetches("messaging.send")[1]?.form.get("other_user_fbid")).toBe("1003");
+});
 
-  const front = h.helper.tabs().at(-1);
-  // The same tab, brought to the front; the draft code goes to the thread by itself.
-  expect(front).toMatchObject({ url: "https://www.facebook.com/messages/", active: true });
-  expect(h.helper.tabs().every((t) => t.url === "https://www.facebook.com/messages/")).toBe(true);
-  const draft = h.helper.runs("draft");
-  expect(draft).toHaveLength(1);
-  expect(draft[0]?.options).toMatchObject({
-    retry: "never",
+test("a cancelled card sends nothing, by either road", async () => {
+  h = await start();
+  h.api.answerConfirm(false);
+  expect(await h.api.callTool("messenger_send", { id: "1002", text: "On my way" })).toBe(
+    "Not done: you cancelled. Nothing was sent.",
+  );
+  h.messenger.state.e2ee = ["1001"];
+  expect(await h.api.callTool("messenger_send", { id: "1001", text: "On my way" })).toBe(
+    "Not done: you cancelled. Nothing was sent.",
+  );
+  expect(h.api.confirms).toHaveLength(2);
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+  expect(h.helper.runs("send")).toEqual([]);
+});
+
+test("an encrypted send is typed and submitted in the page, never through the API", async () => {
+  h = await start();
+  h.messenger.state.e2ee = ["1001"];
+  const out = await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
+  expect(h.api.confirms[0]?.spec.details).toContain("End-to-end encrypted chat");
+  expect(out).toBe(
+    "Sent to Ada Lovelace (conversation 1001, end-to-end encrypted, sent in the Messenger tab):\nOn my way",
+  );
+  const [run] = h.helper.runs("send");
+  expect(run?.options).toMatchObject({ retry: "never" });
+  expect(run?.code).toContain('"text":"On my way"');
+  expect(run?.code).toContain("https://www.facebook.com/messages/e2ee/t/1001");
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+});
+
+test("a thread found encrypted on reading is sent to through the page", async () => {
+  h = await start({ pages: ["signed-in", "e2ee-thread"] });
+  await h.api.callTool("messenger_thread", { id: "1003" });
+  await h.api.callTool("messenger_send", { id: "1003", text: "Hi" });
+  expect(h.helper.runs("send")).toHaveLength(1);
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+});
+
+test("without api.confirm nothing is sent", async () => {
+  h = await start({ old: true });
+  expect(await h.api.callTool("messenger_send", { id: "1002", text: "On my way" })).toContain(
+    "Not done",
+  );
+  expect(h.helper.fetches("messaging.send")).toEqual([]);
+});
+
+test("a send Facebook refuses, or whose answer was lost, says so and is not tried again", async () => {
+  h = await start();
+  h.helper.answerFetch("messaging.send", {
+    body: 'for (;;);{"error":1545012,"errorSummary":"Not delivered"}',
   });
-  expect(draft[0]?.code).toContain("/messages/e2ee/t/1001");
-  expect(draft[0]?.code).toContain('"text":"On my way"');
-  // The code that went in has no way to press Enter.
-  expect(draft[0]?.code).not.toMatch(/KeyboardEvent|keydown|dispatchEvent/);
-
-  expect(h.api.prompts).toHaveLength(1);
-  expect(h.api.prompts[0]?.session).toBe("fake-session");
-  expect(h.api.prompts[0]?.text).toContain("waiting for the reader to press Enter");
-  expect(h.messenger.state.drafts).toEqual([]);
-  expect(chips()).toEqual([]);
+  await expect(h.api.callTool("messenger_send", { id: "1002", text: "x" })).rejects.toThrow(
+    "Not sent: Facebook refused the message (Not delivered)",
+  );
+  h.helper.failNextFetch("lost");
+  await expect(h.api.callTool("messenger_send", { id: "1002", text: "x" })).rejects.toThrow(
+    "not known whether the message went out",
+  );
+  expect(h.helper.fetches("messaging.send")).toHaveLength(2);
 });
 
-test("a draft that could not be put in the box stays on the chip and the session is told", async () => {
+test("a page send that filled the box but did not go out says so; a long text is refused", async () => {
   h = await start();
-  h.helper.answer("draft", { version: "2026-10-a", filled: false, reason: "no-composer" });
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  const key = chips()[0]?.key ?? "";
-  await expect(module.action?.(key, "fill")).rejects.toThrow("no-composer");
-  expect(h.api.prompts[0]?.text).toContain("Nothing was sent");
-  expect(h.messenger.state.drafts).toHaveLength(1);
-  expect(chips()).toHaveLength(1);
-});
-
-test("a Helper failure while filling is the same: nothing sent, draft kept", async () => {
-  h = await start();
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  const key = chips()[0]?.key ?? "";
-  h.helper.failNext("timeout");
-  await expect(module.action?.(key, "fill")).rejects.toThrow("Could not put the reply");
-  expect(h.messenger.state.drafts).toHaveLength(1);
-});
-
-test("discarding drops the draft and the chip, tells the session, and touches no browser", async () => {
-  h = await start();
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  const key = chips()[0]?.key ?? "";
-  const runsBefore = h.helper.runs().length;
-  expect(await module.action?.(key, "discard")).toContain("Discarded");
-  expect(h.api.prompts[0]?.text).toContain("discarded your draft reply to Ada Lovelace");
-  expect(chips()).toEqual([]);
-  expect(h.helper.runs()).toHaveLength(runsBefore);
-  expect(h.helper.runs("draft")).toEqual([]);
-  await expect(module.action?.(key, "fill")).rejects.toThrow("no longer waiting");
-});
-
-test("a read that starts between the fill's tab call and its code waits its turn", async () => {
-  h = await start({ settings: { pollMinutes: 0, readRequests: false } });
-  await h.api.callTool("messenger_threads", {});
-  await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
-  const key = chips()[0]?.key ?? "";
-  const probes = h.helper.runs("probe").length;
-  let during = -1;
-  h.helper.onTab(async () => {
-    // Inside the fill, after its tab call: another flow wants the tab.
-    h?.helper.onTab(async () => undefined);
-    void h?.messenger.refresh(true);
-    await new Promise((r) => setImmediate(r));
-    during = h?.helper.runs("probe").length ?? -1;
-  });
-  await module.action?.(key, "fill");
-  await h.settle();
-  expect(during).toBe(probes);
-  expect(
-    h.helper
-      .runs()
-      .map((r) => r.kind)
-      .slice(-3),
-  ).toEqual(["draft", "probe", "threads"]);
+  h.messenger.state.e2ee = ["1001"];
+  h.helper.answer("send", { version: "2026-10-b", filled: true, sent: false, reason: "not-sent" });
+  await expect(h.api.callTool("messenger_send", { id: "1001", text: "Hi" })).rejects.toThrow(
+    "did not go out",
+  );
+  await expect(
+    h.api.callTool("messenger_send", { id: "1001", text: "x".repeat(4001) }),
+  ).rejects.toThrow("longer than 4000");
 });

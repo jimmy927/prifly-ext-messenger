@@ -11,11 +11,13 @@
  */
 
 import type {
+  ConfirmSpec,
   Decoration,
   ExtensionApi,
   ExtensionConnection,
   ExtensionConnectionsApi,
   ExtensionFetchOptions,
+  ExtensionHelperApi,
   ExtensionNeedsSignIn,
   ExtensionPickAnswer,
   ExtensionSession,
@@ -23,7 +25,6 @@ import type {
   LauncherFlag,
   SettingValues,
 } from "@prifly/extension-api";
-import type { ExtensionHelperApi } from "../helper-types";
 
 /** A connected account the fake knows, with the scopes it was granted. */
 export type FakeAccount = { id: string; provider: string; account: string; scopes: string[] };
@@ -172,6 +173,12 @@ export type FakeApi = {
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
   /** What the extension handed sessions through `api.prompt`. */
   prompts: { session: string; text: string }[];
+  /** Every confirm card asked for, in order, with what the fake reader answered. */
+  confirms: { spec: ConfirmSpec; answer: boolean }[];
+  /** Every status line set, in order. */
+  statuses: string[];
+  /** What the fake reader answers the next confirm cards; true until set. */
+  answerConfirm(answer: boolean): void;
 };
 
 /** A fake `api`; parts left out of `options` are prifly's quiet defaults. */
@@ -182,19 +189,38 @@ export function fakeApi(
     folder?: string;
     sessions?: ExtensionSession[];
     helper?: ExtensionHelperApi;
+    /** No `api.confirm` and `api.status`, as on a prifly that predates them. */
+    old?: boolean;
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
+  let confirmAnswer = true;
   const fake: Omit<FakeApi, "api" | "tools" | "callTool"> = {
     shown: [],
     flags: new Map(),
     notices: [],
     logs: [],
     prompts: [],
+    confirms: [],
+    statuses: [],
+    answerConfirm: (answer) => {
+      confirmAnswer = answer;
+    },
   };
   const known = options.sessions ?? [];
-  const api: ExtensionApi & { helper?: ExtensionHelperApi } = {
-    features: ["settings", "start-session", "session-lookup", "helper"],
+  const cards: Pick<ExtensionApi, "confirm" | "status"> =
+    options.old === true
+      ? {}
+      : {
+          confirm: async (spec) => {
+            fake.confirms.push({ spec, answer: confirmAnswer });
+            return confirmAnswer;
+          },
+          status: (text) => void fake.statuses.push(text),
+        };
+  const api: ExtensionApi = {
+    features: ["settings", "start-session", "session-lookup", "helper", "confirm", "status"],
+    ...cards,
     ...(options.helper === undefined ? {} : { helper: options.helper }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.connections === undefined ? {} : { connections: options.connections }),

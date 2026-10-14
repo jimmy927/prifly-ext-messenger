@@ -1,36 +1,55 @@
 /**
- * The plugin's core: what it knows of the reader's Messenger, how it reads it through the Helper,
- * and when. The state is kept in `state.json`; reads go to the one background tab, paced by the
- * Helper; the poll loop wakes only while the Helper is connected with user scripts on, and reads
- * the list of conversations, never a thread, in the background.
+ * The plugin's core: what it knows of the reader's Messenger, how it reads and sends, and when.
+ *
+ * Two roads, both through the prifly Helper in the reader's own browser:
+ *  - Facebook's internal API (`web.ts`): the list of conversations, unencrypted conversations, and
+ *    sending to them. Requests go with the browser's cookies; the page's tokens and doc ids are read
+ *    from the tab once and kept until Facebook stops taking them.
+ *  - The page itself (`page.ts`): end-to-end encrypted chats, whose text exists only in the page.
+ *    One read or one send per call, in the one background tab, paced. Also the probe (signed in,
+ *    checkpoint, PIN) and, when the API fails, the list from the page's left rail.
+ *
+ * In the background it only refreshes the status line: a probe and the list, every 15 minutes at the
+ * most (30 after a page state such as a PIN prompt), and only while the Helper is connected.
  */
 
 import type { ExtensionApi } from "@prifly/extension-api";
+import { errorOf, type Sent } from "./graph";
 import type { Calls, FailKind, Helper, RunOptions } from "./helper";
 import {
-  draftCode,
-  openCode,
   PAGE_VERSION,
   probeCode,
   reprobeCode,
+  sendCode,
   threadCode,
   threadsCode,
+  tokensCode,
 } from "./page";
 import { type Problem, problemOf, whyNot } from "./problem";
 import {
-  type DraftResult,
-  type Folder,
   type Probe,
   type ProbeState,
-  parseDraft,
   parseProbe,
+  parseSend,
   parseThread,
   parseThreads,
+  parseTokens,
+  type SendResult,
   type ThreadRead,
   type ThreadRow,
 } from "./results";
 import { SELECTORS } from "./selectors";
 import { type State, saveState } from "./state";
+import { statusLine } from "./status";
+import {
+  type Creds,
+  classify,
+  offlineId,
+  type Recipe,
+  sendText,
+  threadHistory,
+  threadList,
+} from "./web";
 
 export type Clock = { now(): number; timer(fn: () => void, ms: number): () => void };
 
@@ -42,89 +61,78 @@ export const realClock: Clock = {
   },
 };
 
-/** A read this young answers a tool without going to the browser. */
+/** A list read this young answers a tool without asking again. */
 export const CACHE_MS = 120_000;
+/** The status line is refreshed in the background at most this often. */
+export const STATUS_MS = 15 * 60_000;
 export const BACKOFF_MS = 30 * 60_000;
 /** A page state (PIN, checkpoint, signed out) is looked at again at most this often. */
 export const RECHECK_MS = 60_000;
 /** A tab that shows the PIN prompt is reloaded once to see it again, and not oftener than this. */
 export const RELOAD_MS = 10 * 60_000;
-const LIST_LIMIT = 40;
+export const LIST_LIMIT = 40;
 
 export type Access = ProbeState | "unknown";
-type Read<T> = { ok: true; value: T } | { ok: false; kind: FailKind; message: string };
+type Read<T> = { ok: true; value: T } | { ok: false; kind: FailKind | "refused"; message: string };
 
-export type Hooks = { changed(): void };
+/** A conversation read, how, and anything the reader should know about how. */
+export type ThreadAnswer = { read: ThreadRead; via: "api" | "page"; note: string };
 
 export class Messenger {
   access: Access = "unknown";
   lastError = "";
-  showIgnored = false;
+  private creds: Creds | null = null;
   private failures = 0;
   private backedOff = false;
   private lastTry = 0;
   private lastReload = -RELOAD_MS;
   private tabPath = "";
-  private polls = 0;
+  private shown = "";
   private running: Promise<void> | null = null;
   private ticking: Promise<void> | null = null;
   private cancel: (() => void) | null = null;
   private stopped = true;
-  private wasReady = false;
 
   readonly api: ExtensionApi;
   readonly helper: Helper;
   readonly state: State;
   private readonly clock: Clock;
   private readonly random: () => number;
-  private readonly hooks: Hooks;
 
-  constructor(
-    api: ExtensionApi,
-    helper: Helper,
-    state: State,
-    clock: Clock,
-    random: () => number,
-    hooks: Hooks,
-  ) {
+  constructor(api: ExtensionApi, helper: Helper, state: State, clock: Clock, random: () => number) {
     this.api = api;
     this.helper = helper;
     this.state = state;
     this.clock = clock;
     this.random = random;
-    this.hooks = hooks;
   }
 
   now(): number {
     return this.clock.now();
   }
 
-  pollMinutes(): number {
-    const value = this.api.settings?.["pollMinutes"];
-    return typeof value === "number" && value >= 0 ? Math.min(value, 1440) : 5;
-  }
-
-  readRequests(): boolean {
-    return this.api.settings?.["readRequests"] === true;
-  }
-
   ready(): boolean {
     return this.helper.readiness() === "ready";
   }
 
-  /** The one thing in the way, or null when the conversations can be read. */
+  /** The one thing in the way, or null when Messenger can be read. */
   problem(): Problem | null {
     return problemOf(this.helper.readiness(), this.access);
   }
 
-  /** Starts watching the Helper and polling; the function it returns stops both. */
+  /** Starts watching the Helper and refreshing the status line; the function it returns stops both. */
   start(): () => void {
     this.stopped = false;
-    this.wasReady = this.ready();
-    this.helper.onStatus(() => this.statusChanged());
-    if (this.wasReady && this.pollMinutes() > 0)
-      this.ticking = this.refresh(false).catch(() => undefined);
+    let wasReady = this.ready();
+    this.helper.onStatus(() => {
+      const ready = this.ready();
+      if (ready && !wasReady) this.ticking = this.refresh().catch(() => undefined);
+      wasReady = ready;
+      this.showStatus();
+    });
+    if (wasReady) this.ticking = this.refresh().catch(() => undefined);
     else this.schedule();
+    this.showStatus();
     return () => {
       this.stopped = true;
       this.cancel?.();
@@ -138,99 +146,92 @@ export class Messenger {
     await this.ticking;
   }
 
-  settingsChanged(): void {
-    this.schedule();
-    this.hooks.changed();
-  }
-
-  private statusChanged(): void {
-    const ready = this.ready();
-    if (ready && !this.wasReady && this.pollMinutes() > 0)
-      this.ticking = this.refresh(false).catch(() => undefined);
-    this.wasReady = ready;
-    this.hooks.changed();
-  }
-
-  /** The next poll: `pollMinutes` give or take 30 %, or 30 minutes while backed off. */
+  /** The next background refresh: 15 minutes and up to 30 % more, or 30 minutes while backed off. */
   private schedule(): void {
     this.cancel?.();
     this.cancel = null;
-    const minutes = this.pollMinutes();
-    if (this.stopped || minutes <= 0) return;
-    const delay = this.backedOff
-      ? BACKOFF_MS
-      : Math.round(minutes * 60_000 * (0.7 + this.random() * 0.6));
+    if (this.stopped) return;
+    const delay = this.backedOff ? BACKOFF_MS : Math.round(STATUS_MS * (1 + this.random() * 0.3));
     this.cancel = this.clock.timer(() => {
-      this.ticking = this.tick();
+      this.ticking = this.ready()
+        ? this.refresh().catch(() => undefined)
+        : Promise.resolve(this.schedule());
     }, delay);
   }
 
-  private async tick(): Promise<void> {
-    if (!this.ready()) return this.schedule();
-    await this.refresh(false).catch(() => undefined);
+  /** Sets the status line when what it says changed. */
+  showStatus(): void {
+    const line = statusLine(this.problem(), this.helper.browser(), this.state);
+    if (line === this.shown) return;
+    this.shown = line;
+    this.api.status?.(line);
   }
 
-  /** Reads the conversation list again (probe, then threads); concurrent callers share one read. */
-  refresh(manual: boolean): Promise<void> {
+  /** Probes the page, then reads the list; concurrent callers share one read. */
+  refresh(): Promise<void> {
     if (this.running === null) {
-      this.running = this.readAll(manual).finally(() => {
+      this.running = this.readAll().finally(() => {
         this.running = null;
       });
     }
     return this.running;
   }
 
-  /** For the chooser: reads when nothing was tried for two minutes. */
-  async ensureFresh(): Promise<void> {
-    await this.recheck();
-    if (this.ready() && this.now() - this.lastTry > CACHE_MS) await this.refresh(false);
-  }
-
-  private async readAll(manual: boolean): Promise<void> {
+  private async readAll(): Promise<void> {
     this.lastTry = this.now();
-    this.polls++;
     try {
-      await this.readInbox(manual || this.polls % 3 === 1);
+      await this.readInbox();
     } catch (caught) {
       this.fail("other", caught instanceof Error ? caught.message : String(caught));
     }
     this.schedule();
-    this.hooks.changed();
+    this.showStatus();
   }
 
-  private fail(kind: FailKind, message: string): void {
+  private fail(kind: string, message: string): void {
     this.failures++;
     this.lastError = `${kind}: ${message}`;
     this.backedOff = this.failures >= 2;
     this.api.log("read_failed", { kind, message: message.slice(0, 200) });
   }
 
-  private async readInbox(withRequests: boolean): Promise<void> {
+  private async readInbox(): Promise<void> {
     let probe = await this.call(probeCode(), parseProbe, { retry: "safe" });
     if (probe.ok && probe.value.state === "pin-needed") probe = await this.reprobe(probe.value);
     if (!probe.ok) return this.fail(probe.kind, probe.message);
     this.access = probe.value.state;
     this.tabPath = probe.value.evidence.url;
     this.api.log("probe", { state: probe.value.state, ...probe.value.evidence });
-    if (probe.value.state !== "signed-in") {
-      // Checkpoint, signed out, PIN: asking again soon would only look like what Facebook doubts.
+    if (probe.value.state === "signed-out" || probe.value.state === "checkpoint") {
+      // Asking again soon would only look like what Facebook doubts.
+      this.creds = null;
       this.failures = 0;
       this.backedOff = true;
       return;
     }
-    const inbox = await this.threadsOf("inbox");
-    if (!inbox.ok) return this.fail(inbox.kind, inbox.message);
-    let requests = this.state.threads.filter((row) => row.folder === "requests");
-    if (this.readRequests() && withRequests) {
-      const asked = await this.threadsOf("requests");
-      if (asked.ok) requests = asked.value;
-    }
-    this.state.threads = [...inbox.value, ...requests];
+    const rows = await this.readList();
+    if (!rows.ok) return this.fail(rows.kind, rows.message);
+    this.state.threads = rows.value.map((row) =>
+      this.state.e2ee.includes(row.id) ? { ...row, e2ee: true } : row,
+    );
     this.state.readAt = this.now();
     this.failures = 0;
-    this.backedOff = false;
+    // A PIN prompt leaves the API working; it still slows the background down.
+    this.backedOff = probe.value.state === "pin-needed";
     this.lastError = "";
     await saveState(this.api.folder, this.state);
+  }
+
+  /** The list through the API; when that fails, from the page's left rail, once. */
+  private async readList(): Promise<Read<ThreadRow[]>> {
+    const viaApi = await this.web(threadList(LIST_LIMIT));
+    if (viaApi.ok) return viaApi;
+    this.api.log("list_api_failed", { kind: viaApi.kind, message: viaApi.message.slice(0, 200) });
+    if (viaApi.kind === "refused" || this.access !== "signed-in") return viaApi;
+    return await this.call(threadsCode(LIST_LIMIT), (v) => parseThreads(v, "inbox"), {
+      waitFor: SELECTORS.threadLink,
+      retry: "safe",
+    });
   }
 
   /**
@@ -252,13 +253,6 @@ export class Messenger {
     return first;
   }
 
-  private threadsOf(folder: Folder): Promise<Read<ThreadRow[]>> {
-    return this.call(threadsCode(LIST_LIMIT, folder), (v) => parseThreads(v, folder), {
-      waitFor: SELECTORS.threadLink,
-      retry: "safe",
-    });
-  }
-
   private async call<T>(
     code: string,
     parse: (value: unknown) => T | null,
@@ -276,113 +270,184 @@ export class Messenger {
     };
   }
 
+  /** The page's tokens and doc ids, read once and kept until Facebook stops taking them. */
+  private async ensureCreds(): Promise<Read<Creds>> {
+    if (this.creds !== null) return { ok: true, value: this.creds };
+    const read = await this.call(tokensCode(), parseTokens, { retry: "safe" });
+    if (!read.ok) return read;
+    this.creds = read.value;
+    this.api.log("tokens", { docIds: Object.keys(read.value.docIds).join(",") });
+    return read;
+  }
+
+  /**
+   * One request to Facebook's API. A read whose answer cannot be read is asked once more with fresh
+   * tokens and doc ids (a stale doc id reads that way); a send is never asked twice.
+   */
+  private async web<T>(recipe: Recipe<T>): Promise<Read<T>> {
+    const first = await this.webOnce(recipe);
+    if (first.ok || recipe.retry === "never" || first.kind !== "other") return first;
+    this.creds = null;
+    return await this.webOnce(recipe);
+  }
+
+  private async webOnce<T>(recipe: Recipe<T>): Promise<Read<T>> {
+    const creds = await this.ensureCreds();
+    if (!creds.ok) return creds;
+    const sent = await this.helper.fetch(recipe.build(creds.value), { retry: recipe.retry });
+    if (!sent.ok) return sent;
+    const kind = classify(sent.value);
+    if (kind === "signed-out" || kind === "checkpoint") {
+      this.access = kind;
+      this.creds = null;
+      this.showStatus();
+      return { ok: false, kind: "refused", message: whyNot(this.problem() ?? PROBLEM_FALLBACK) };
+    }
+    if (kind !== "ok") {
+      const said = errorOf(sent.value.body);
+      const message = `Facebook answered ${sent.value.status} to ${recipe.name}${said === "" ? "" : `: ${said}`}`;
+      return { ok: false, kind: kind === "rate-limited" ? "refused" : "other", message };
+    }
+    const value = recipe.parse(sent.value.body, creds.value);
+    if (value !== null) return { ok: true, value };
+    const said = errorOf(sent.value.body);
+    return {
+      ok: false,
+      kind: "other",
+      message:
+        said === ""
+          ? `Facebook's answer to ${recipe.name} was not in a shape this plugin can read.`
+          : `Facebook refused ${recipe.name}: ${said}`,
+    };
+  }
+
   /**
    * When the problem is a page state the reader may have cleared in the browser, probes the page
    * again (sharing a read already running), at most once a minute. A Helper problem does nothing:
-   * there is no browser to ask. A probe that sees the inbox clears the back-off and reads the list.
+   * there is no browser to ask. Before anything was read, it reads.
    */
   async recheck(): Promise<void> {
-    const state = this.access;
-    if (!this.ready() || state === "signed-in" || state === "unknown") return;
-    if (this.running === null && this.now() - this.lastTry < RECHECK_MS) return;
-    await this.refresh(false).catch(() => undefined);
+    if (!this.ready() || this.access === "signed-in") return;
+    if (this.access !== "unknown" && this.running === null) {
+      if (this.now() - this.lastTry < RECHECK_MS) return;
+    }
+    await this.refresh().catch(() => undefined);
   }
 
-  /** `recheck`, then `mustBeReady`: the start of every tool that needs Messenger. */
-  async ensureReady(): Promise<void> {
-    if (this.ready()) await this.recheck();
-    this.mustBeReady();
-  }
-
-  /** Why Messenger cannot be read now, as an Error; returns when it can. */
-  mustBeReady(): void {
+  /** Why Messenger cannot be used now, as an Error. `page`: a PIN prompt is in the way too. */
+  mustBeReady(page: boolean): void {
     const problem = this.problem();
-    if (problem === null) return;
-    const tab = problem.key === "setup:pin" && this.tabPath !== "" ? ` (tab: ${this.tabPath})` : "";
+    if (problem === null || (problem.key === "pin" && !page)) return;
+    const tab = problem.key === "pin" && this.tabPath !== "" ? ` (tab: ${this.tabPath})` : "";
     throw new Error(`${whyNot(problem)}${tab}`);
   }
 
-  /** The conversations for a tool: the cache when under two minutes old, else a read. */
+  /** `recheck`, then `mustBeReady`: the start of every tool. */
+  async ensureReady(page: boolean): Promise<void> {
+    await this.recheck();
+    this.mustBeReady(page);
+  }
+
+  /** The conversations for a tool: the last read when under two minutes old, else a read. */
   async list(): Promise<ThreadRow[]> {
-    await this.ensureReady();
+    await this.ensureReady(false);
     const fresh = this.state.readAt > 0 && this.now() - this.state.readAt < CACHE_MS;
-    if (!fresh) await this.refresh(false);
-    this.mustBeReady();
-    if (this.state.readAt === 0)
+    if (!fresh) await this.refresh();
+    this.mustBeReady(false);
+    const stale = this.now() - this.state.readAt >= CACHE_MS;
+    if (this.state.readAt === 0 || (stale && this.lastError !== ""))
       throw new Error(`Messenger could not be read: ${this.lastError || "no answer"}.`);
-    return this.state.threads.filter((row) => row.folder === "inbox" || this.readRequests());
+    return this.state.threads;
   }
 
   row(id: string): ThreadRow | undefined {
     return this.state.threads.find((row) => row.id === id);
   }
 
+  /** Whether the conversation is end-to-end encrypted, as far as this plugin has seen. */
+  isE2ee(id: string): boolean {
+    return this.state.e2ee.includes(id) || (this.row(id)?.e2ee ?? false);
+  }
+
+  private async markE2ee(id: string): Promise<void> {
+    if (this.state.e2ee.includes(id)) return;
+    this.state.e2ee = [...this.state.e2ee, id];
+    this.state.threads = this.state.threads.map((row) =>
+      row.id === id ? { ...row, e2ee: true } : row,
+    );
+    await saveState(this.api.folder, this.state);
+  }
+
+  /** One conversation's last `max` messages: through the API, or in the page when it is encrypted. */
+  async readThread(id: string, max: number): Promise<ThreadAnswer> {
+    await this.ensureReady(false);
+    if (this.isE2ee(id)) return { read: await this.readInPage(id, max), via: "page", note: "" };
+    const viaApi = await this.web(threadHistory(id, max));
+    if (viaApi.ok && viaApi.value !== "missing") {
+      return { read: viaApi.value, via: "api", note: "" };
+    }
+    if (viaApi.ok) {
+      // Not in Facebook's store: an end-to-end encrypted chat, readable only in the page.
+      await this.markE2ee(id);
+      return { read: await this.readInPage(id, max), via: "page", note: "" };
+    }
+    if (viaApi.kind === "refused") throw new Error(viaApi.message);
+    this.api.log("thread_api_failed", { message: viaApi.message.slice(0, 200) });
+    const read = await this.readInPage(id, max);
+    return { read, via: "page", note: `Facebook's API did not answer (${viaApi.message}).` };
+  }
+
   /** The thread's page, read in the one tab: the last `max` messages, pictures inside. */
-  async readThread(id: string, max: number): Promise<ThreadRead> {
-    await this.ensureReady();
-    const read = await this.call(threadCode(max, id, this.e2ee(id)), parseThread, {
+  private async readInPage(id: string, max: number): Promise<ThreadRead> {
+    this.mustBeReady(true);
+    const read = await this.call(threadCode(max, id, this.isE2ee(id)), parseThread, {
       reloadWaitFor: SELECTORS.messageArea,
       retry: "safe",
       timeoutMs: 120_000,
     });
     if (!read.ok) throw new Error(`The conversation could not be read: ${read.message}`);
+    if (read.value.e2ee) await this.markE2ee(id);
     return read.value;
   }
 
-  /** Puts the text in the composer of the thread's tab, which is brought to the front. */
-  async fillComposer(id: string, text: string): Promise<DraftResult> {
-    await this.ensureReady();
+  /** Sends through the API's send: unencrypted conversations only. */
+  async sendViaApi(id: string, text: string): Promise<Sent> {
+    await this.ensureReady(false);
+    const recipe = sendText(id, this.row(id)?.isGroup ?? false, text, this.newId(), this.now());
+    const sent = await this.web(recipe);
+    if (sent.ok) return sent.value;
+    if (sent.kind === "unknown") {
+      throw new Error(
+        "The browser's answer was lost, so it is not known whether the message went out. Read the conversation before sending again.",
+      );
+    }
+    throw new Error(sent.message);
+  }
+
+  private newId(): string {
+    return offlineId(this.now(), this.random);
+  }
+
+  /** Types the text into the thread's composer in the page and submits it: encrypted chats. */
+  async sendInPage(id: string, text: string): Promise<SendResult> {
+    await this.ensureReady(true);
     // The tab call and the code that follows it are one turn: nothing else moves the tab between.
     return await this.helper.sequence(async (calls) => {
       const tab = await calls.ensureTab({ active: true });
-      if (!tab.ok) return { filled: false, reason: tab.message };
+      if (!tab.ok) return { filled: false, sent: false, reason: tab.message };
       const done = await this.call(
-        draftCode(text, id, this.e2ee(id)),
-        parseDraft,
+        sendCode(text, id, this.isE2ee(id)),
+        parseSend,
         { reloadWaitFor: SELECTORS.composer, retry: "never" },
         calls,
       );
-      return done.ok ? done.value : { filled: false, reason: done.message };
+      return done.ok ? done.value : { filled: false, sent: false, reason: done.message };
     });
-  }
-
-  /** Whether the conversation is end-to-end encrypted, as far as the last read knows. */
-  private e2ee(id: string): boolean {
-    return this.row(id)?.e2ee ?? false;
-  }
-
-  /** Brings the Messenger tab to the front, and to the thread when one is named. */
-  async openTab(id?: string): Promise<string> {
-    const said = await this.helper.sequence(async (calls) => {
-      const tab = await calls.ensureTab({ active: true });
-      if (!tab.ok || id === undefined) return tab;
-      return await calls.run(openCode(id, this.e2ee(id)), {
-        reloadWaitFor: SELECTORS.messageArea,
-        retry: "safe",
-      });
-    });
-    return said.ok
-      ? "Messenger is open in your browser."
-      : `Could not open the tab: ${said.message}`;
-  }
-
-  knows(sessionId: string): boolean {
-    return (
-      (this.api.session?.(sessionId) ?? null) !== null ||
-      this.api.sessions().some((s) => s.id === sessionId)
-    );
-  }
-
-  /** The linked sessions of a conversation that still exist. */
-  sessionsOf(id: string): string[] {
-    return (this.state.links[id] ?? []).filter((sessionId) => this.knows(sessionId));
-  }
-
-  async save(): Promise<void> {
-    await saveState(this.api.folder, this.state);
-  }
-
-  changed(): void {
-    this.hooks.changed();
   }
 }
+
+const PROBLEM_FALLBACK: Problem = {
+  key: "sign-in",
+  title: "Sign in to Facebook in your browser",
+  detail: "Facebook did not take the request.",
+};

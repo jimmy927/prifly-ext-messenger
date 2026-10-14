@@ -130,8 +130,37 @@ test("a sequence holds the tab: another flow waits until it has ended", async ()
   expect(order).toEqual(["first-tab", "first-run", "second"]);
 });
 
-test("the plugin never uses the Helper's fetch", async () => {
+test("fetches go in their own lane, each lane paced; tab code stays in the tab's lane", async () => {
   const { fake, helper } = made();
+  expect(fake.calls.filter((c) => c.method === "pace").map((c) => c.site)).toEqual([
+    "facebook.com",
+    "facebook.com:api",
+  ]);
+  const out = await helper.fetch(
+    { url: "https://www.facebook.com/messaging/send/", method: "POST", body: "body=hi" },
+    { retry: "never" },
+  );
+  expect(out).toMatchObject({ ok: true, value: { status: 200 } });
+  expect(fake.fetches()[0]?.options).toEqual({ site: "facebook.com:api", retry: "never" });
   await helper.run("/* messenger:probe 1 */", { retry: "safe" });
-  expect(fake.calls.every((c) => c.method !== ("fetch" as string))).toBe(true);
+  expect(fake.runs()[0]?.options).toMatchObject({ site: "facebook.com" });
+});
+
+test("a fetch whose answer was lost is 'unknown'; a rejection is a small result", async () => {
+  const { fake, helper } = made();
+  const request = { url: "https://www.facebook.com/api/graphql/", method: "POST" };
+  fake.failNextFetch("lost");
+  expect(await helper.fetch(request, { retry: "never" })).toMatchObject({
+    ok: false,
+    kind: "unknown",
+  });
+  fake.failNextFetch("offline");
+  expect(await helper.fetch(request, { retry: "safe" })).toMatchObject({
+    ok: false,
+    kind: "offline",
+  });
+  expect(await createHelper(fakeApi().api).fetch(request, { retry: "safe" })).toMatchObject({
+    ok: false,
+    kind: "not-paired",
+  });
 });

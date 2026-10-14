@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { draftCode, PAGE_VERSION, probeCode, reprobeCode, threadCode, threadsCode } from "../page";
-import { parseDraft, parseProbe, parseThread, parseThreads } from "../results";
+import { PAGE_VERSION, probeCode, reprobeCode, sendCode, threadCode, threadsCode } from "../page";
+import { parseProbe, parseSend, parseThread, parseThreads } from "../results";
 import { html, pageEnv, runCode } from "./page-env";
 
 const NO_PAUSE = { min: 0, max: 0 };
@@ -306,60 +306,6 @@ test("pictures become data URLs in the page: at most 8, newest first, the src ke
   expect(pictures[2]?.dataUrl).toStartWith("data:image/png");
 });
 
-function fakeExec(window: ReturnType<typeof pageEnv>) {
-  const done: string[] = [];
-  const keys: string[] = [];
-  const box = window.document.querySelector('[role="textbox"]');
-  if (box === null) throw new Error("no composer");
-  for (const type of ["keydown", "keypress", "keyup"])
-    box.addEventListener(type, () => keys.push(type));
-  (
-    window.document as unknown as { execCommand: (c: string, u?: boolean, v?: string) => boolean }
-  ).execCommand = (command, _ui, value) => {
-    done.push(command);
-    if (command === "insertText") box.textContent = (box.textContent ?? "") + (value ?? "");
-    if (command === "insertLineBreak") box.textContent = `${box.textContent ?? ""}\n`;
-    return true;
-  };
-  return { done, keys, box };
-}
-
-test("draft fills the composer, focuses it, and never presses Enter", async () => {
-  const window = pageEnv(html("thread-en"), T);
-  const { done, keys, box } = fakeExec(window);
-  const result = await runCode(draftCode("On my way", "1001", true), window);
-  expect(parseDraft(result)).toEqual({ filled: true, reason: "" });
-  expect(box.textContent).toBe("On my way");
-  expect(done).toEqual(["insertText"]);
-  expect(keys).toEqual([]);
-  expect(window.document.activeElement === box).toBe(true);
-});
-
-test("draft puts a line break between lines instead of a key press", async () => {
-  const window = pageEnv(html("thread-sv"), T, "sv");
-  const { done, keys } = fakeExec(window);
-  expect(parseDraft(await runCode(draftCode("Hej\nvi ses", "1001", true), window))?.filled).toBe(
-    true,
-  );
-  expect(done).toEqual(["insertText", "insertLineBreak", "insertText"]);
-  expect(keys).toEqual([]);
-});
-
-test("draft says not filled when there is no composer or the text did not land", async () => {
-  expect(
-    await runCode(draftCode("hi", "1001", true, 1), pageEnv("<p>nothing</p>", T)),
-  ).toMatchObject({
-    filled: false,
-    reason: "no-composer",
-  });
-  const window = pageEnv(html("thread-en"), T);
-  (window.document as unknown as { execCommand: () => boolean }).execCommand = () => true;
-  expect(await runCode(draftCode("hi", "1001", true), window)).toMatchObject({
-    filled: false,
-    reason: "not-in-box",
-  });
-});
-
 test("odd values in a result are repaired or dropped, never blank the list", () => {
   const rows = parseThreads(
     {
@@ -433,7 +379,7 @@ test("already on the thread: nothing is clicked or loaded", async () => {
   expect(window.assigned).toEqual([]);
 });
 
-test("a draft from another page goes to the thread first, then fills", async () => {
+test("a send from another page goes to the thread first, then fills", async () => {
   const window = spied(html("rail-en"), "https://www.facebook.com/messages/");
   spaClick(window);
   const { done, box: _ } = (() => {
@@ -449,13 +395,14 @@ test("a draft from another page goes to the thread first, then fills", async () 
     };
     return { done, box: null };
   })();
-  const result = await runCode(draftCode("On my way", "1001", true), window);
-  expect(parseDraft(result)).toEqual({ filled: true, reason: "" });
+  const result = await runCode(sendCode("On my way", "1001", true, 50, 1), window);
+  // The fixture's send button does nothing here, so the text stays: filled, not sent.
+  expect(parseSend(result)).toEqual({ filled: true, sent: false, reason: "not-sent" });
   expect(done).toEqual(["insertText"]);
   expect(window.assigned).toEqual([]);
 });
 
-test("a draft never types into another conversation's box: it leaves for the right thread", async () => {
+test("a send never types into another conversation's box: it leaves for the right thread", async () => {
   const body = '<div role="main"><div role="textbox" contenteditable="true"></div></div>';
   const window = spied(body, "https://www.facebook.com/messages/e2ee/t/9999/");
   const typed: string[] = [];
@@ -463,7 +410,7 @@ test("a draft never types into another conversation's box: it leaves for the rig
     typed.push(c);
     return true;
   };
-  const result = await runCode(draftCode("secret", "1001", true), window);
+  const result = await runCode(sendCode("secret", "1001", true), window);
   expect(result).toEqual({ version: PAGE_VERSION, navigated: "reload" });
   expect(typed).toEqual([]);
   expect(window.assigned).toEqual(["https://www.facebook.com/messages/e2ee/t/1001"]);

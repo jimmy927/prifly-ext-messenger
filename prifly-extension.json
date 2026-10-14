@@ -1,39 +1,16 @@
 {
   "id": "messenger",
   "name": "Facebook Messenger",
-  "description": "Your own Facebook Messenger in prifly: pick a conversation to start a session from it, with the last messages and pictures, and let sessions read chats and draft replies you approve. Read and written in your own signed-in browser tab through the prifly Helper, never through Meta's API.",
-  "version": "0.1.0",
+  "description": "Your own Facebook Messenger for any session: list and read your chats, and send messages you confirm on a card. Through the prifly Helper in your own signed-in browser, never through Meta's public API.",
+  "version": "0.2.0",
   "main": "index.ts",
   "prompt": "prompt.md",
   "helper": {
-    "sites": ["https://www.facebook.com/messages/*"],
-    "why": "Reads your chats in your own signed-in Facebook tab; puts a reply you approved into the message box for you to send."
-  },
-  "settings": [
-    {
-      "id": "pollMinutes",
-      "label": "Look for new conversations every (minutes)",
-      "description": "How often the list of conversations is read in the background while the Helper is connected. 0 reads only when you open the chooser or a session asks.",
-      "type": "number",
-      "default": 5,
-      "min": 0,
-      "max": 1440
-    },
-    {
-      "id": "readRequests",
-      "label": "Read message requests",
-      "description": "Also read the Message requests folder, and show it on the board. Off leaves that folder alone.",
-      "type": "boolean",
-      "default": false
-    }
-  ],
-  "launch": [
-    {
-      "id": "conversation",
-      "label": "From a Messenger conversation…",
-      "icon": "messenger",
-      "description": "Your Messenger conversations. The session starts knowing the last messages and every picture in them.",
-      "searchPlaceholder": "Filter by name or message…"
-    }
-  ]
+    "sites": [
+      "https://www.facebook.com/messages/*",
+      "https://www.facebook.com/api/graphql/*",
+      "https://www.facebook.com/messaging/send/*"
+    ],
+    "why": "Lists and reads your chats in your own signed-in Facebook, and sends a message after you confirm it on a card. End-to-end encrypted chats are read and sent in your Messenger tab."
+  }
 }

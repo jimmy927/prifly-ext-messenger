@@ -35,21 +35,12 @@
       }
     ]
   },
-  "threadsRequests": {
-    "version": "2026-10-a",
-    "threads": [
-      {
-        "id": "2001",
-        "e2ee": false,
-        "name": "Unknown Sender",
-        "snippet": "Hello, is this still available?",
-        "at": "Sun",
-        "unread": true,
-        "isGroup": false,
-        "folder": "requests"
-      }
-    ]
+  "tokens": {
+    "version": "2026-10-b",
+    "fb_dtsg": "dtsg-token",
+    "lsd": "lsd-token",
+    "userId": "9000",
+    "docIds": { "MessengerGraphQLThreadlistFetcher": "1111111111" }
   },
-  "open": { "version": "2026-10-a", "opened": true },
-  "draft": { "version": "2026-10-a", "filled": true, "reason": "" }
+  "send": { "version": "2026-10-b", "filled": true, "sent": true, "reason": "" }
 }

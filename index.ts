@@ -1,23 +1,12 @@
 /**
- * Facebook Messenger, in prifly: what prifly imports. Your own Messenger is read and written in your
- * own signed-in Facebook tab through the prifly Helper (`api.helper`), never through Meta's API.
- * "From a Messenger conversation…" lays the conversations out; the tools let a session read them and
- * draft replies the reader approves. See README.md and docs/page-notes.md.
+ * Facebook Messenger, in prifly: what prifly imports. A toolbox for sessions: they list and read the
+ * reader's conversations and send messages the reader confirms on a card. Everything goes through the
+ * prifly Helper in the reader's own signed-in browser, never through Meta's public API. See README.md
+ * and docs/page-notes.md.
  */
 
-import type {
-  ActionPicked,
-  ExtensionApi,
-  Launch,
-  LaunchBoard,
-  LaunchChoice,
-  LaunchItem,
-} from "@prifly/extension-api";
-import { action as runAction } from "./actions";
-import { choices as boardChoices, syncFlag } from "./board";
-import { showChips } from "./chips";
+import type { ExtensionApi } from "@prifly/extension-api";
 import { createHelper } from "./helper";
-import { launched as linkLaunched, open as readOpen, launch as startLaunch } from "./launch";
 import { type Clock, Messenger, realClock } from "./messenger";
 import { loadState } from "./state";
 import { messengerTools } from "./tools";
@@ -40,62 +29,13 @@ export async function activateWith(
   random: () => number,
 ): Promise<() => void> {
   const state = await loadState(api.folder);
-  const messenger = new Messenger(api, createHelper(api), state, clock, random, {
-    changed: () => {
-      showChips(messenger);
-      syncFlag(messenger);
-    },
-  });
+  const messenger = new Messenger(api, createHelper(api), state, clock, random);
   current = messenger;
   api.tools?.register(messengerTools(() => current));
-  api.onSettings?.(() => messenger.settingsChanged());
   const stop = messenger.start();
-  messenger.changed();
-  api.log("activated", { threads: state.threads.length, drafts: state.drafts.length });
+  api.log("activated", { threads: state.threads.length });
   return () => {
     stop();
     current = null;
   };
-}
-
-function here(): Messenger {
-  if (current === null) throw new Error("The Messenger extension is not running");
-  return current;
-}
-
-/** The setup row, or the board of conversations narrowed by what the reader typed. */
-export async function choices(
-  _launchId: string,
-  query: string,
-): Promise<LaunchChoice[] | LaunchBoard> {
-  return await boardChoices(here(), query);
-}
-
-/** One conversation, read. */
-export async function open(_launchId: string, key: string): Promise<LaunchItem> {
-  return await readOpen(here(), key);
-}
-
-/** The session a picked conversation starts. */
-export async function launch(
-  _launchId: string,
-  key: string,
-  input: string,
-  how?: { again: boolean },
-): Promise<Launch> {
-  return await startLaunch(here(), key, input, how?.again === true);
-}
-
-/** The session it became. */
-export async function launched(_launchId: string, key: string, sessionId: string): Promise<void> {
-  await linkLaunched(here(), key, sessionId);
-}
-
-/** A menu item of a board card or a chip. */
-export async function action(
-  key: string,
-  actionId: string,
-  _picked?: ActionPicked,
-): Promise<string> {
-  return await runAction(here(), key, actionId);
 }
