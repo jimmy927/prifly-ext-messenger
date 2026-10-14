@@ -4,16 +4,22 @@
  * browser's cookies.
  *
  * Reads are `POST /api/graphql/`, form-urlencoded, carrying the page's `fb_dtsg` and `lsd` (read from
- * the page once, `tokensCode`) and a `doc_id`. The doc id is the one the page itself uses when its
- * bundle has the query loaded; the constants below are only the fallback. The unencrypted send is
- * `POST /messaging/send/`, the web client's own send endpoint, with the same tokens.
- *
- * All of it is UNVERIFIED against a live page: see docs/page-notes.md.
+ * the page once, `tokensCode`) and a `doc_id`. The two reads were checked live on 2026-10-14 with
+ * the doc ids in `DOC_IDS`: the server still takes them, although facebook.com/messages itself no
+ * longer loads these queries (it fills its list over Lightspeed), so the page lookup in
+ * `pageTokens` finds nothing there and these ids are what is sent. The unencrypted send is
+ * `POST /messaging/send/`, with the same tokens; it is still UNVERIFIED (docs/page-notes.md).
  */
 
 import type { HelperFetchRequest } from "@prifly/extension-api";
-import { parseSent, parseThreadHistory, parseThreadList, type Sent } from "./graph";
-import type { ThreadRead, ThreadRow } from "./results";
+import {
+  parseSent,
+  parseThreadHistory,
+  parseThreadList,
+  type Sent,
+  type ThreadList,
+} from "./graph";
+import type { ThreadRead } from "./results";
 
 export const ORIGIN = "https://www.facebook.com";
 export const GRAPHQL_URL = `${ORIGIN}/api/graphql/`;
@@ -21,13 +27,25 @@ export const SEND_URL = `${ORIGIN}/messaging/send/`;
 
 export type DocName = "MessengerGraphQLThreadlistFetcher" | "MessengerGraphQLThreadFetcher";
 
-/** The doc ids known from research (2024 to 2026 open-source clients); the page's own come first. */
-export const FALLBACK_DOC_IDS: Record<DocName, string> = {
+/**
+ * The doc ids the server answered on 2026-10-14. A doc id the page itself has under the same query
+ * name (`pageTokens`) is sent instead, but live the page has none.
+ */
+export const DOC_IDS: Record<DocName, string> = {
   MessengerGraphQLThreadlistFetcher: "3426149104143726",
   MessengerGraphQLThreadFetcher: "1498317363570230",
 };
 
-export const DOC_NAMES = Object.keys(FALLBACK_DOC_IDS) as DocName[];
+export const DOC_NAMES = Object.keys(DOC_IDS) as DocName[];
+
+/** Which doc id each query is sent with, and where it came from: for the log. */
+export function docIdsInUse(found: Record<string, string>): string {
+  return DOC_NAMES.map((name) =>
+    found[name] === undefined
+      ? `${name}=${DOC_IDS[name]} (built in)`
+      : `${name}=${found[name]} (page)`,
+  ).join(", ");
+}
 
 /** What a request needs of the page. */
 export type Creds = {
@@ -97,7 +115,7 @@ function graphql<T>(
           fb_api_req_friendly_name: name,
           server_timestamps: "true",
           variables: JSON.stringify(variables),
-          doc_id: creds.docIds[name] ?? FALLBACK_DOC_IDS[name],
+          doc_id: creds.docIds[name] ?? DOC_IDS[name],
         },
         creds,
         name,
@@ -105,8 +123,11 @@ function graphql<T>(
   };
 }
 
-/** The inbox's newest conversations, newest first, as Facebook orders them. */
-export function threadList(limit: number): Recipe<ThreadRow[]> {
+/**
+ * The inbox's newest conversations, newest first, as Facebook orders them. End-to-end encrypted
+ * chats are not in this answer (seen live): `messenger.ts` takes those from the page's rail.
+ */
+export function threadList(limit: number): Recipe<ThreadList> {
   return graphql(
     "MessengerGraphQLThreadlistFetcher",
     { limit, before: null, tags: ["INBOX"], includeDeliveryReceipts: false, includeSeqID: false },
@@ -116,13 +137,18 @@ export function threadList(limit: number): Recipe<ThreadRow[]> {
 
 /**
  * One conversation's last `max` messages. An end-to-end encrypted chat is not in Facebook's store,
- * so its answer has no thread: `parseThreadHistory` says so with `missing`.
+ * so its answer has no thread: `parseThreadHistory` says so with `missing`. `names` (id to name,
+ * from the list) names the senders, since this answer carries only their ids.
  */
-export function threadHistory(id: string, max: number): Recipe<ThreadRead | "missing"> {
+export function threadHistory(
+  id: string,
+  max: number,
+  names: Record<string, string> = {},
+): Recipe<ThreadRead | "missing"> {
   return graphql(
     "MessengerGraphQLThreadFetcher",
     { id, message_limit: max, load_messages: true, load_read_receipts: false, before: null },
-    (body, creds) => parseThreadHistory(body, creds.userId),
+    (body, creds) => parseThreadHistory(body, creds.userId, names),
   );
 }
 
@@ -132,7 +158,10 @@ export function offlineId(now: number, random: () => number): string {
   return ((BigInt(now) << 22n) | low).toString();
 }
 
-/** Sends a text to a person (`other_user_fbid`) or a group (`thread_fbid`). Never sent again. */
+/**
+ * Sends a text to a person (`other_user_fbid`) or a group (`thread_fbid`). Never sent again.
+ * UNVERIFIED: no live send has been made with it (docs/page-notes.md).
+ */
 export function sendText(
   id: string,
   isGroup: boolean,

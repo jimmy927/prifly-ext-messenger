@@ -3,8 +3,8 @@
  * to blank the list. An answer that is not even the right shape reads as null, which the caller
  * treats as a failed read and says so.
  *
- * The shapes are the ones open-source clients have read from these queries; UNVERIFIED against a
- * live page (docs/page-notes.md).
+ * The list and thread shapes were checked against live answers on 2026-10-14 (docs/page-notes.md).
+ * The send's answer shape is still unverified.
  */
 
 import type { Message, PictureRef, ThreadRead, ThreadRow } from "./results";
@@ -106,18 +106,31 @@ function rowOf(item: unknown, me: string): ThreadRow | null {
   };
 }
 
-/** `data.viewer.message_threads.nodes` as rows; null when the answer has no such list. */
-export function parseThreadList(body: unknown, me: string): ThreadRow[] | null {
+/** The list's rows, and the names of everyone in them by id (a thread's answer has no names). */
+export type ThreadList = { rows: ThreadRow[]; people: Record<string, string> };
+
+/**
+ * `data.viewer.message_threads.nodes` as rows; null when the answer has no such list. Live, the
+ * list holds only conversations Facebook's servers can read (`thread_type` "GROUP", "ONE_TO_ONE",
+ * "AI_BOT"): end-to-end encrypted chats are not in it.
+ */
+export function parseThreadList(body: unknown, me: string): ThreadList | null {
   const threads = record(record(dataOf(body)?.["viewer"])?.["message_threads"]);
   const nodes = threads?.["nodes"];
   if (!Array.isArray(nodes)) return null;
   const seen = new Set<string>();
-  return nodes.flatMap((node) => {
+  const people: Record<string, string> = {};
+  const rows = nodes.flatMap((node) => {
+    const thread = record(node);
+    for (const actor of thread === null ? [] : actors(thread)) {
+      if (actor.name !== "") people[actor.id] = actor.name;
+    }
     const row = rowOf(node, me);
     if (row === null || seen.has(row.id)) return [];
     seen.add(row.id);
     return [row];
   });
+  return { rows, people };
 }
 
 function pictures(message: Json): PictureRef[] {
@@ -130,7 +143,13 @@ function pictures(message: Json): PictureRef[] {
   });
 }
 
-function messageOf(item: unknown, people: Actor[], me: string, title: string): Message | null {
+function messageOf(
+  item: unknown,
+  people: Actor[],
+  me: string,
+  title: string,
+  names: Record<string, string>,
+): Message | null {
   const node = record(item);
   if (node === null) return null;
   const sender = text(record(node["message_sender"])?.["id"]);
@@ -138,7 +157,7 @@ function messageOf(item: unknown, people: Actor[], me: string, title: string): M
   const images = pictures(node);
   if (body === "" && images.length === 0) return null;
   const mine = sender !== "" && sender === me;
-  const name = people.find((actor) => actor.id === sender)?.name ?? "";
+  const name = people.find((actor) => actor.id === sender)?.name || (names[sender] ?? "");
   return {
     from: mine ? "You" : name || title || "Them",
     mine,
@@ -151,17 +170,26 @@ function messageOf(item: unknown, people: Actor[], me: string, title: string): M
 /**
  * `data.message_thread`: its name and messages, oldest first. "missing" when the answer says there
  * is no such thread (an end-to-end encrypted chat is not in Facebook's store); null when unreadable.
+ * Live, this answer's participants carry only ids (`messaging_actor {id, __typename}`), so senders
+ * are named from `names`, the people the list answer named.
  */
-export function parseThreadHistory(body: unknown, me: string): ThreadRead | "missing" | null {
+export function parseThreadHistory(
+  body: unknown,
+  me: string,
+  names: Record<string, string> = {},
+): ThreadRead | "missing" | null {
   const data = dataOf(body);
   if (data === null) return null;
   const thread = record(data["message_thread"]);
   if (thread === null) return "missing";
-  const people = actors(thread);
+  const people = actors(thread).map((actor) => ({
+    id: actor.id,
+    name: actor.name || (names[actor.id] ?? ""),
+  }));
   const title = nameOf(thread, people, me);
   const nodes = record(thread["messages"])?.["nodes"];
   if (!Array.isArray(nodes)) return null;
-  const messages = nodes.flatMap((node) => messageOf(node, people, me, title) ?? []);
+  const messages = nodes.flatMap((node) => messageOf(node, people, me, title, names) ?? []);
   return { name: title, e2ee: false, messages };
 }
 

@@ -1,12 +1,13 @@
 /**
- * What the plugin keeps between runs, in `state.json` in its folder: the conversations last read and
- * when, and which conversations turned out to be end-to-end encrypted. Read tolerantly: a file that
+ * What the plugin keeps between runs, in `state.json` in its folder: the conversations last read,
+ * when and by which road, and which conversations turned out to be end-to-end encrypted. Read tolerantly: a file that
  * is missing or damaged starts empty, never stops the plugin; fields an older version wrote (drafts,
  * links, ignored) are dropped.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ListSource } from "./list";
 import { type Folder, parseRow, type ThreadRow } from "./results";
 
 export type State = {
@@ -15,10 +16,23 @@ export type State = {
   readAt: number;
   /** Ids of conversations known to be end-to-end encrypted, so they go to the page at once. */
   e2ee: string[];
+  /** Which road served `threads`; null before the first read, or when an older version read it. */
+  source: ListSource | null;
 };
 
 export function emptyState(): State {
-  return { threads: [], readAt: 0, e2ee: [] };
+  return { threads: [], readAt: 0, e2ee: [], source: null };
+}
+
+function sourceOf(value: unknown): ListSource | null {
+  const found = (typeof value === "object" && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  const via = found["via"];
+  if (via !== "api" && via !== "api+page" && via !== "page") return null;
+  const note = typeof found["note"] === "string" ? found["note"] : "";
+  return { via, note, fromPage: Number(found["fromPage"]) || 0 };
 }
 
 function strings(value: unknown): string[] {
@@ -43,6 +57,7 @@ export function parseState(value: unknown): State {
       : [],
     readAt: Number(found["readAt"]) || 0,
     e2ee: strings(found["e2ee"]),
+    source: sourceOf(found["source"]),
   };
 }
 

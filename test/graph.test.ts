@@ -9,25 +9,31 @@ test("an answer's guard is taken off, and only the first of several objects is r
   expect(parseBody("<html>")).toBeNull();
 });
 
-test("the list keeps good nodes, names a direct chat after the other person, and drops odd ones", () => {
-  const rows = parseThreadList(JSON.stringify(LIST), ME);
-  expect(rows?.map((r) => [r.id, r.name, r.isGroup, r.unread])).toEqual([
-    ["1001", "Ada Lovelace", false, true],
-    ["1002", "Weekend crew", true, false],
-    ["1003", "Charles Babbage", false, false],
+test("the list keeps good nodes, names chats after the others in them, and drops odd ones", () => {
+  const list = parseThreadList(JSON.stringify(LIST), ME);
+  expect(list?.rows.map((r) => [r.id, r.name, r.isGroup, r.unread, r.snippet, r.at])).toEqual([
+    ["1002", "Weekend crew", true, false, "see you at 5", "2025-10-10T12:40:00.000Z"],
+    ["1003", "Charles Babbage", false, false, "Thanks!", "2025-10-09T08:53:20.000Z"],
+    ["1005", "Alan Turing, Joan Clarke", true, true, "old news", "2025-06-15T15:06:40.000Z"],
   ]);
+  // Everyone the list named, for the thread reads, whose answers carry ids only.
+  expect(list?.people).toMatchObject({ "1004": "Grace Hopper", "1006": "Alan Turing" });
   // Batched as `o0`, the same.
-  expect(parseThreadList(JSON.stringify({ o0: LIST }), ME)).toHaveLength(3);
+  expect(parseThreadList(JSON.stringify({ o0: LIST }), ME)?.rows).toHaveLength(3);
   expect(parseThreadList('{"data":{}}', ME)).toBeNull();
 });
 
-test("a thread's messages name the sender and mark the reader's own; no thread is 'missing'", () => {
-  const read = parseThreadHistory(JSON.stringify(GROUP_THREAD), ME);
+test("a thread's senders are named from the list's people; the reader's own are 'You'", () => {
+  const read = parseThreadHistory(JSON.stringify(GROUP_THREAD), ME, { "1004": "Grace Hopper" });
   if (read === null || read === "missing") throw new Error("not read");
   expect(read.messages.map((m) => [m.from, m.mine, m.text])).toEqual([
     ["Grace Hopper", false, "see you at 5"],
     ["You", true, "On my way"],
   ]);
+  // Without names the sender falls back to the conversation's name, never to an id.
+  const bare = parseThreadHistory(JSON.stringify(GROUP_THREAD), ME);
+  if (bare === null || bare === "missing") throw new Error("not read");
+  expect(bare.messages[0]?.from).toBe("Weekend crew");
   expect(read.messages[1]?.images).toEqual([{ src: "https://scontent.example/x.jpg" }]);
   expect(parseThreadHistory(JSON.stringify(NO_THREAD), ME)).toBe("missing");
   expect(parseThreadHistory('{"errors":[{"message":"x"}]}', ME)).toBeNull();

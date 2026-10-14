@@ -1,12 +1,20 @@
 /**
- * Invented answers of Facebook's internal API, in the shapes `graph.ts` reads (see
- * docs/page-notes.md). The fake Helper answers a fetch by its friendly name from these.
+ * Answers of Facebook's internal API, in the shapes seen live on 2026-10-14 (docs/page-notes.md),
+ * cut down to the fields `graph.ts` reads plus a few it ignores, with invented people and text. The
+ * fake Helper answers a fetch by its friendly name from these.
+ *
+ * As live: the list has no end-to-end encrypted chat (Ada, 1001, is only in the page's rail), and a
+ * thread's participants carry ids only, so its senders are named from the list.
  */
 
 export const ME = "9000";
 
 function actor(id: string, name: string) {
-  return { node: { messaging_actor: { id, name, __typename: "User" } } };
+  return { admin_type: null, node: { messaging_actor: { id, name, __typename: "User" } } };
+}
+
+function last(snippet: string, sender: string) {
+  return { nodes: [{ snippet, message_sender: { messaging_actor: { id: sender } } }] };
 }
 
 export const LIST = {
@@ -15,33 +23,42 @@ export const LIST = {
       message_threads: {
         nodes: [
           {
-            thread_key: { other_user_id: "1001", thread_fbid: null },
-            thread_type: "ONE_TO_ONE",
-            name: null,
-            unread_count: 1,
-            updated_time_precise: "1760191320000",
-            last_message: { nodes: [{ snippet: "Can you look at the booking page?" }] },
-            all_participants: { edges: [actor("1001", "Ada Lovelace"), actor(ME, "Test Reader")] },
-          },
-          {
+            id: "bWVzc2FnZV90aHJlYWQ6MTAwMg",
             thread_key: { thread_fbid: "1002", other_user_id: null },
             thread_type: "GROUP",
             name: "Weekend crew",
             unread_count: 0,
+            messages_count: 120,
             updated_time_precise: "1760100000000",
-            last_message: { nodes: [{ snippet: "see you at 5" }] },
+            folder: "INBOX",
+            last_message: last("see you at 5", "1004"),
             all_participants: {
               edges: [actor("1004", "Grace Hopper"), actor(ME, "Test Reader")],
             },
           },
           {
-            thread_key: { other_user_id: "1003" },
+            thread_key: { thread_fbid: null, other_user_id: "1003" },
             thread_type: "ONE_TO_ONE",
+            name: null,
             unread_count: 0,
             updated_time_precise: "1760000000000",
-            last_message: { nodes: [{ snippet: "Thanks!" }] },
+            folder: "INBOX",
+            last_message: last("Thanks!", "1003"),
             all_participants: {
               edges: [actor("1003", "Charles Babbage"), actor(ME, "Test Reader")],
+            },
+          },
+          {
+            // A group with no name of its own: named after the others in it.
+            thread_key: { thread_fbid: "1005", other_user_id: null },
+            thread_type: "GROUP",
+            name: null,
+            unread_count: 2,
+            updated_time_precise: "1750000000000",
+            folder: "INBOX",
+            last_message: last("old news", "1006"),
+            all_participants: {
+              edges: [actor("1006", "Alan Turing"), actor("1007", "Joan Clarke"), actor(ME, "Me")],
             },
           },
           { thread_key: null },
@@ -49,30 +66,33 @@ export const LIST = {
       },
     },
   },
+  extensions: { is_final: true },
 };
 
 export const GROUP_THREAD = {
   data: {
     message_thread: {
       name: "Weekend crew",
-      thread_key: { thread_fbid: "1002" },
+      thread_key: { thread_fbid: "1002", other_user_id: null },
+      thread_type: "GROUP",
       all_participants: {
         nodes: [
-          { messaging_actor: { id: "1004", name: "Grace Hopper" } },
-          { messaging_actor: { id: ME, name: "Test Reader" } },
+          { messaging_actor: { id: "1004", __typename: "User" } },
+          { messaging_actor: { id: ME, __typename: "User" } },
         ],
       },
       messages: {
+        page_info: { has_previous_page: true },
         nodes: [
           {
             __typename: "UserMessage",
-            message_sender: { id: "1004" },
+            message_sender: { id: "1004", email: "1004@facebook.com" },
             timestamp_precise: "1760100000000",
             message: { text: "see you at 5" },
           },
           {
             __typename: "UserMessage",
-            message_sender: { id: ME },
+            message_sender: { id: ME, email: `${ME}@facebook.com` },
             timestamp_precise: "1760100060000",
             message: { text: "On my way" },
             blob_attachments: [

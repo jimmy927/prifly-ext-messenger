@@ -3,8 +3,8 @@
  * shapes and the words the page shows in English and Swedish. The table is sent into the tab as
  * JSON beside the code, so a Messenger change is a change to this file and nothing else.
  *
- * Every entry is UNVERIFIED until the live spike has run: see docs/page-notes.md, which says which
- * ones are guesses (all of them, at the time of writing).
+ * Most entries are still UNVERIFIED: docs/page-notes.md says which ones were seen working live
+ * (the rail links, 2026-10-14) and which are guesses.
  */
 
 export const BASE_URL = "https://www.facebook.com/messages/";

@@ -6,8 +6,9 @@
  */
 
 import type { ExtensionApi } from "@prifly/extension-api";
+import { type Clock, realClock } from "./clock";
 import { createHelper } from "./helper";
-import { type Clock, Messenger, realClock } from "./messenger";
+import { Messenger } from "./messenger";
 import { loadState } from "./state";
 import { messengerTools } from "./tools";
 

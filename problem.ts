@@ -65,3 +65,14 @@ export function problemOf(readiness: Readiness, access: ProbeState | "unknown"):
 export function whyNot(problem: Problem): string {
   return `${problem.title}. ${problem.detail}`;
 }
+
+/** What a request Facebook refused as signed out says when no page state is known yet. */
+export const PROBLEM_FALLBACK: Problem = {
+  key: "sign-in",
+  title: "Sign in to Facebook in your browser",
+  detail: "Facebook did not take the request.",
+};
+
+/** What a send says when the message may or may not have gone out. */
+export const NOT_KNOWN =
+  "It is not known whether the message went out. Read the conversation before sending again.";

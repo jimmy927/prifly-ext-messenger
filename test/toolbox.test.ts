@@ -45,7 +45,7 @@ test("running never shows a chip or a flag", async () => {
 
 test("the status line names the browser and the count", async () => {
   h = await start();
-  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 3 conversations");
+  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 4 conversations");
 });
 
 test("a PIN prompt is the status line, until the page is clear", async () => {
@@ -55,7 +55,7 @@ test("a PIN prompt is the status line, until the page is clear", async () => {
   expect(h.api.statuses.at(-1)).toBe("Enter your Messenger PIN in the Helper's tab");
   h.helper.answer("probe", { version: "2026-10-b", state: "signed-in", user: "", lang: "en" });
   await h.clock.advance(BACKOFF_MS, h.settle);
-  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 3 conversations");
+  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 4 conversations");
 });
 
 test("the Helper going away is the status line at once", async () => {
@@ -75,11 +75,17 @@ test("the background refresh runs at most every 15 minutes and reads only the li
     "MessengerGraphQLThreadlistFetcher",
     "MessengerGraphQLThreadlistFetcher",
   ]);
-  expect(h.helper.runs().map((r) => r.kind)).toEqual(["probe", "tokens", "probe"]);
+  expect(h.helper.runs().map((r) => r.kind)).toEqual([
+    "probe",
+    "tokens",
+    "threads",
+    "probe",
+    "threads",
+  ]);
 });
 
 test("the status line is set only when it changes", async () => {
   h = await start();
   await h.clock.advance(STATUS_MS, h.settle);
-  expect(h.api.statuses).toEqual(["Connected through Chrome 154 · 3 conversations"]);
+  expect(h.api.statuses).toEqual(["Connected through Chrome 154 · 4 conversations"]);
 });

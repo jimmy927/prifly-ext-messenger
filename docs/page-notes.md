@@ -4,76 +4,90 @@ Page version `2026-10-b` (`PAGE_VERSION` in `page.ts`).
 
 The plugin has two roads, both through the prifly Helper in the reader's own browser:
 
-- **Facebook's internal API** (`web.ts`, read by `graph.ts`): the list of conversations, unencrypted
-  conversations, and sending to them. `api.helper.fetch` with the browser's cookies, in its own lane
+- **Facebook's internal API** (`web.ts`, read by `graph.ts`): the list of unencrypted conversations,
+  reading them, and sending to them. `api.helper.fetch` with the browser's cookies, in its own lane
   (`facebook.com:api`, 2 s apart, 120 an hour).
 - **The page** (`page.ts`, `page-fns.ts`, `page-tokens.ts`): the probe, the tokens the API needs,
-  end-to-end encrypted chats (read and send), and the list from the left rail when the API fails.
-  One tab, one command at a time (`facebook.com`, 4 s apart, 60 an hour).
+  the end-to-end encrypted chats (listed from the left rail, read and sent in the tab), and the whole
+  list from the rail when the API fails. One tab, one command at a time (`facebook.com`, 4 s apart,
+  60 an hour).
 
-## Live capture: NOT DONE
+Every tool answer has a `Route:` line that says which road served it and, for the tab, why
+(`sourceLine` in `list.ts`, `threadRoute` and `sendRoute` in `tools.ts`).
 
-The brief asked for one paced live call per doc id against the reader's signed-in session, to record
-the doc ids and the request and response shapes here. It could not be done from the agent that wrote
-this version: the only route to the reader's Helper was the installed plugin's own fixed tools
-(`messenger_threads`, `messenger_thread`, `messenger_send`), which run fixed page code and cannot
-watch the page's requests or read its bundle, and prifly's own Browser tab is a different, signed-out
-browser. So **every doc id, field and endpoint below is UNVERIFIED**: it is written from research
-(open-source Messenger web clients, 2024 to 2026), and the replies in `test/fake-graph.ts` are invented
-to match it.
+## Live check, 2026-10-14
 
-### UNVERIFIED: needs a live check after install
+### How it was checked
 
-- **The doc ids:** `MessengerGraphQLThreadlistFetcher` `3426149104143726` and
-  `MessengerGraphQLThreadFetcher` `1498317363570230` (the fallbacks in `web.ts`), and whether the
-  page exposes current ones under those query names.
-- **The GraphQL request fields:** the friendly names, the `variables` of each query, and the common
-  form fields (`av`, `__user`, `__a`, `fb_dtsg`, `jazoest`, `lsd`, `x-fb-lsd`).
-- **The GraphQL answer field names** read by `graph.ts`: `data.viewer.message_threads.nodes`,
-  `thread_key`, `thread_type`, `unread_count`, `updated_time_precise`, `last_message`,
-  `all_participants`, `data.message_thread`, `messages.nodes`, `message_sender`, `message.text`,
-  `timestamp_precise` and `blob_attachments`. Also whether a `null` `message_thread` really means an
-  end-to-end encrypted chat.
-- **The `/messaging/send/` endpoint:** whether it still takes the form fields listed below, and its
-  answer shape.
-- **Risk: sending over the socket.** facebook.com may send unencrypted messages over its MQTT socket
-  (`/ls_req`) instead of over HTTP. If so, `sendText` cannot work, and unencrypted sends must go through
-  the page as encrypted ones do.
-- **What the runtime log shows:** every token read logs `ext.messenger.tokens` with `docIds=<names>`,
-  the query names whose doc id was found in the page. A name missing from it means the fallback above
-  was sent. API failures log `list_api_failed` / `thread_api_failed` with Facebook's message.
+The brief asked for the page HTML of facebook.com/messages and its JS bundles, fetched through the
+Helper. That could not be done from outside the plugin: the paired Helper is reachable only as
+`api.helper`, which prifly's desktop host hands to an activated extension
+(`apps/desktop-host/src/extensions/helper-api.ts`, `helperApi`, wired in `extensions/host.ts`). The
+host's Helper queue has no other submitter: no MCP tool, HTTP route or CLI sends a free-form `fetch`
+or `run`. The only route into the reader's browser was the installed plugin's own fixed tools, which
+cannot fetch an arbitrary URL. So **the page HTML and bundles were not seen**, and what
+facebook.com/messages itself uses for its list (by all signs Lightspeed / LSPlatform over its socket)
+was not observed.
 
-What the plugin does about that until a capture is made:
+What was seen instead, read-only:
 
-- `tokensCode` reads the doc id the page itself uses for each query name (`require("<Name>_facebookRelayOperation")`,
-  else `require("<Name>$Parameters").params.id`), and logs which names it found (`ext.messenger.tokens`,
-  `docIds=`). A name missing there means the fallback in `web.ts` was sent.
-- A read the API refuses or answers in an unknown shape is asked once more with fresh tokens; after
-  that the list comes from the page's rail and a thread is read in the page, and the tool says so.
-- The send is never retried and never falls back: an unclear answer is reported as "not known whether
-  the message went out".
+1. prifly's own record of the Helper commands (`helper_commands` in `~/.local/share/prifly/prifly.db`,
+   which keeps each command's request and answer): the installed plugin's list read of
+   2026-10-14 21:30 UTC, after the `ext.messenger.tokens {"docIds":""}` log line.
+2. One `messenger_thread` call (unencrypted group, 3 messages) through the installed plugin, and its
+   request and answer in the same table.
+3. The last rail read in the same table (page code `2026-10-a`, 21:09 UTC), compared id by id with
+   the API's list.
 
-### How to capture (one paced call each, no loops)
+No send was made, and no other request.
 
-1. With the Helper paired and Facebook signed in, open `https://www.facebook.com/messages/` in the
-   Helper's browser and run `tokensCode()` once (or read `ext.messenger.tokens` in prifly's log after
-   the first `messenger_threads`). Record which doc ids the page has.
-2. In that tab's DevTools Network panel, filter `graphql`, reload once, and note the
-   `fb_api_req_friendly_name` and `doc_id` of the request that fills the chat list; open one
-   unencrypted (group) chat and note the one that loads its messages. Copy one request's form fields
-   (minus `fb_dtsg`, `lsd`, `jazoest`) and the start of its answer here.
-3. Send one message to yourself in an unencrypted chat and note the request (URL, form fields) and
-   the answer. If it goes over the MQTT socket (`/ls_req`) instead of HTTP, `sendText` cannot work as
-   written: record that, and route unencrypted sends through the page like encrypted ones.
-4. Change `DocName`, `FALLBACK_DOC_IDS`, the variables in `web.ts` and the readers in `graph.ts` to
-   what was seen, and replace the invented replies in `test/fake-graph.ts` with scrubbed real ones.
+### What it showed
+
+- **The list came from the internal API, not the tab.** `docIds: ""` only meant the page has no doc
+  id under the query names; the request then went with the built-in doc id `3426149104143726`, the
+  server answered 200 with 40 threads in the shape below, and nothing logged `list_api_failed`.
+- **The page has no doc id for these queries.** `pageTokens` reads `require("<Name>_facebookRelayOperation")`
+  and `require("<Name>$Parameters")`; neither exists on facebook.com/messages. The page does not load
+  these Relay queries. The doc ids in `DOC_IDS` (`web.ts`) are therefore what is sent, and they work.
+  The page lookup stays: a doc id the page does have under a name is sent instead. The tokens log
+  now says what is sent: `ext.messenger.tokens {docIds: "", using: "MessengerGraphQLThreadlistFetcher=3426149104143726 (built in), ..."}`.
+- **End-to-end encrypted chats are not in the API's list.** Of the 32 rail entries, all 19 unencrypted
+  ones were in the API's list and all 13 end-to-end encrypted ones (`/messages/e2ee/t/` links) were
+  missing. So the list is now the API's rows plus the rail's rows that the API does not have
+  (`readList` and `mergeRows` in `list.ts`), in the rail's order, and the answer says how many came
+  from the rail.
+- **A thread's answer has no names.** Its `all_participants.nodes[].messaging_actor` holds only
+  `{id, __typename}`, and `message_sender` is `{id, email}`. The installed version therefore named
+  every sender after the conversation. Senders are now named from the list answer's participants
+  (`people` in `parseThreadList`), kept in memory by `Messenger`.
+- `fb_dtsg`, `lsd` and the user id were read from the page as assumed (the request carried them and
+  was answered).
+
+### UNVERIFIED: still needs a live check
+
+- **The `/messaging/send/` endpoint.** Not checkable without sending. Facebook may now send even
+  unencrypted messages over its socket (`/ls_req`) only, in which case this endpoint refuses or
+  errors: the tool then answers "Not sent: Facebook refused the message (...)", or "not known
+  whether the message went out" for an unreadable answer, and says the route it took. Check it with
+  one message to a chat of the reader's own choosing, then record the request and answer here. If it
+  does not work, route unencrypted sends through the page as encrypted ones are
+  (`routeOf` in `messenger.ts`).
+- **That `data.message_thread: null` means an end-to-end encrypted chat.** Only an unencrypted thread
+  was read through the API. An encrypted id asked of `MessengerGraphQLThreadFetcher` may instead
+  answer an error; then the tool reads it in the tab with the API's error as the reason, which
+  still works.
+- **What facebook.com/messages itself sends** for its list, a thread and a send (Lightspeed request
+  names, versions). Not needed while the doc ids above keep working; needs a look at the page's
+  network requests if they stop.
+- **The page code** (below), apart from the rail facts listed there.
 
 ## The API calls (`web.ts`)
 
-Every call is `POST`, `content-type: application/x-www-form-urlencoded`, header `x-fb-lsd: <lsd>`,
-`origin: https://www.facebook.com`, `referer: https://www.facebook.com/messages/`, credentials
-included (the Helper's default). Common form fields: `av` and `__user` (the user id), `__a=1`,
-`fb_dtsg`, `jazoest` (`"2"` and the sum of the character codes of `fb_dtsg`), `lsd`.
+Every call is `POST`, `content-type: application/x-www-form-urlencoded`, header `x-fb-lsd: <lsd>` and
+`x-fb-friendly-name: <name>`, `origin: https://www.facebook.com`, `referer:
+https://www.facebook.com/messages/`, credentials included (the Helper's default). Common form fields:
+`av` and `__user` (the user id), `__a=1`, `fb_dtsg`, `jazoest` (`"2"` and the sum of the character
+codes of `fb_dtsg`), `lsd`. Seen working live for both reads.
 
 ### Tokens (`pageTokens`)
 
@@ -82,50 +96,56 @@ included (the Helper's default). Common form fields: `av` and `__user` (the user
 | `fb_dtsg` | `require("DTSGInitialData").token` | `"DTSGInitialData",[],{"token":"…"}` in a `script[type="application/json"]` |
 | `lsd` | `require("LSD").token` | `"LSD",[],{"token":"…"}` inline |
 | user id | `require("CurrentUserInitialData").USER_ID` | `"USER_ID":"…"` inline; `"0"` means signed out |
-| doc ids | `require("<Name>_facebookRelayOperation")` (a string) | `require("<Name>$Parameters").params.id`; else `FALLBACK_DOC_IDS` |
+| doc ids | `require("<Name>_facebookRelayOperation")` (a string), else `require("<Name>$Parameters").params.id` | `DOC_IDS`; live, the page has none, so `DOC_IDS` is what is sent |
 
 Kept in memory until a read fails to parse (then read again once) or Facebook says signed out.
 
-### The list: `MessengerGraphQLThreadlistFetcher`
+### The list: `MessengerGraphQLThreadlistFetcher` (verified 2026-10-14)
 
 - `POST /api/graphql/`, fields `fb_api_caller_class=RelayModern`, `fb_api_req_friendly_name`,
-  `server_timestamps=true`, `doc_id` (fallback `3426149104143726`), `variables`:
+  `server_timestamps=true`, `doc_id=3426149104143726`, `variables`:
   `{"limit":40,"before":null,"tags":["INBOX"],"includeDeliveryReceipts":false,"includeSeqID":false}`.
-- Answer read (`parseThreadList`): `data.viewer.message_threads.nodes[]` (also under `o0.data` when
-  batched), each with `thread_key.other_user_id` (a person: the conversation id) or
-  `thread_key.thread_fbid` (a group), `thread_type` (`"GROUP"`), `name` (null for a person: the other
-  participant's name from `all_participants.edges[].node.messaging_actor {id, name}`), `unread_count`,
-  `updated_time_precise` (ms), `last_message.nodes[0].snippet`.
-- Assumption to check: end-to-end encrypted chats are **not** in this list. If they are missing live,
-  the reader's personal chats will be missing from `messenger_threads`; then the list must also read
-  the rail (`threadsCode`) for the `/messages/e2ee/t/` rows.
+- Answer: one JSON object (no `for (;;);`), `{"data":{"viewer":{"message_threads":{"nodes":[…]}}},"extensions":{"server_metadata":…,"is_final":true}}`,
+  about 400 KB for 40 threads, newest first.
+- Each node (the fields read, of about 80): `thread_key {thread_fbid, other_user_id}` (one is null:
+  a group has `thread_fbid`, a person and the Meta AI bot have `other_user_id`), `thread_type`
+  (`"GROUP"`, `"ONE_TO_ONE"`, `"AI_BOT"` seen), `name` (null for a person and for unnamed groups:
+  then the others' names), `unread_count`, `updated_time_precise` (ms, a string), `folder`
+  (`"INBOX"`), `last_message.nodes[0] {snippet, message_sender.messaging_actor.id,
+  timestamp_precise}`, `all_participants.edges[].node.messaging_actor {id, __typename, name,
+  short_name, …}` (`__typename` seen: `User`, `UnavailableMessagingActor`, `ReducedMessagingActor`,
+  `XFBMSGRMetaManagedGenerativeAIBot`).
+- End-to-end encrypted chats are not in it (see above).
 
-### One conversation: `MessengerGraphQLThreadFetcher`
+### One conversation: `MessengerGraphQLThreadFetcher` (verified 2026-10-14, unencrypted group)
 
-- Same form, `doc_id` fallback `1498317363570230`, `variables`:
+- Same form, `doc_id=1498317363570230`, `variables`:
   `{"id":"<conversation id>","message_limit":30,"load_messages":true,"load_read_receipts":false,"before":null}`.
-- Answer read (`parseThreadHistory`): `data.message_thread` with `name`,
-  `all_participants.nodes[].messaging_actor {id, name}` and `messages.nodes[]`, each with
-  `message_sender.id`, `timestamp_precise` (ms), `message.text` (else `snippet`) and
-  `blob_attachments[].large_preview.uri` (or `preview`, `thumbnail`, `animated_image`). Pictures stay
-  links: `scontent` is outside the Helper's sites.
-- `data.message_thread: null` is taken to mean an end-to-end encrypted chat (not in Facebook's store):
-  the id is remembered in `state.json` (`e2ee`) and the chat is read in the page from then on.
+- Answer: `{"data":{"message_thread":{…}}}` with `thread_key`, `name`, `thread_type`,
+  `all_participants.nodes[].messaging_actor {id, __typename}` (no names), and
+  `messages {page_info.has_previous_page, nodes[]}`, oldest first, each `{__typename
+  ("UserMessage"), message_id, offline_threading_id, message_sender {id, email}, timestamp_precise
+  (ms), unread, message {text, ranges}, blob_attachments[], sticker, extensible_attachment, …}`.
+- Read by `parseThreadHistory`: sender names from the list's people; text from `message.text`
+  (else `snippet`); pictures from `blob_attachments[].large_preview.uri` (or `preview`,
+  `thumbnail`, `animated_image`; not seen live yet). Pictures stay links: `scontent` is outside the
+  Helper's sites.
+- `data.message_thread: null` is taken to mean an end-to-end encrypted chat (unverified): the id is
+  remembered in `state.json` (`e2ee`) and the chat is read in the page from then on.
 
-### Sending (unencrypted): `POST /messaging/send/`
+### Sending (unencrypted): `POST /messaging/send/` (UNVERIFIED)
 
-- The web client's own send endpoint (no GraphQL send mutation for unencrypted chats was found in
-  research). Fields: `client=mercury`, `action_type=ma-type:user-generated-message`,
-  `author=fbid:<me>`, `timestamp`, `source=source:chat:web`, `body`, `html_body=false`,
-  `ui_push_phase=V3`, `status=0`, `offline_threading_id` and `message_id` (the same id: now shifted
-  left 22 bits, plus 22 random bits), `has_attachment=false`, and either `thread_fbid=<group>` or
-  `other_user_fbid=<person>` with `specific_to_list[0]=fbid:<person>`, `specific_to_list[1]=fbid:<me>`.
-- Answer (`parseSent`): `for (;;);` then `{"payload":{"actions":[{"message_id":"mid.$…"}]}}`, or
-  `{"error":<code>,"errorSummary":"…"}`.
+- Fields: `client=mercury`, `action_type=ma-type:user-generated-message`, `author=fbid:<me>`,
+  `timestamp`, `source=source:chat:web`, `body`, `html_body=false`, `ui_push_phase=V3`, `status=0`,
+  `offline_threading_id` and `message_id` (the same id: now shifted left 22 bits, plus 22 random
+  bits), `has_attachment=false`, and either `thread_fbid=<group>` or `other_user_fbid=<person>` with
+  `specific_to_list[0]=fbid:<person>`, `specific_to_list[1]=fbid:<me>`.
+- Answer assumed (`parseSent`): `for (;;);` then `{"payload":{"actions":[{"message_id":"mid.$…"}]}}`,
+  or `{"error":<code>,"errorSummary":"…"}`.
 - Sent with `retry: "never"`. Before the card, a conversation not yet known as encrypted or not is
   asked about with `MessengerGraphQLThreadFetcher` (one message): no thread means encrypted (sent in
-  the page); no clear answer also means the page, which works for either kind. An id that was never
-  listed or read is refused.
+  the page); no clear answer also means the page, which works for either kind, and the card and the
+  answer say why. An id that was never listed or read is refused.
 - Once the request may have left the browser, anything but Facebook's own refusal (a lost answer, a
   timeout, an unreadable body, a 5xx) is reported as "not known whether the message went out".
 
@@ -140,14 +160,21 @@ Any other status of 400 or more: failed. Each is said in the tool's answer as su
 Everything in `selectors.ts` is still a guess unless said otherwise. The HTML in `test/fixtures/html/`
 is invented to match these guesses, so the unit tests pass whether or not the guesses are right.
 
-One live hint: the installed copy's `state.json` (rail read, before this version) has conversations
-named "Aktiv nu" ("Active now"): on a Swedish page the first text run of a rail entry can be the
-presence line, not the name. That only matters for the rail fallback.
+Seen in the live rail read of 2026-10-14 (page code `2026-10-a`, Swedish page):
+
+- `threadLink` and `threadPath` work: rows came back with ids from both `/messages/t/<id>` and
+  `/messages/e2ee/t/<id>`, and the `e2ee` flag matched the API (every e2ee row was missing from it).
+- Names: right for most rows, but a few unencrypted rows were named "Aktiv nu" ("Active now"): the
+  presence line came first. Those rows now come from the API, which has the real name; it only
+  matters when the API fails.
+- Times are relative ("7 m", "1 tim", "2 d", "8 v"); the API rows have ISO times.
+- `isGroup` from the avatar count is unreliable (a one-to-one chat read as a group). The API's
+  `thread_type` is used where the API has the row.
 
 | Entry in `selectors.ts` | What it assumes | How to check on the live page |
 |---|---|---|
-| `threadLink`, `threadPath` | Each rail conversation is an `<a>` whose href holds `/messages/t/<id>` or `/messages/e2ee/t/<id>` | List `a[href*="/messages/"]` in the rail |
-| `railRow`, `avatar` | The link sits in a `[role="row"]`, `[role="listitem"]` or `li`; a group's entry has two or more pictures | `link.closest(...)`; compare a group and a direct row |
+| `threadLink`, `threadPath` | Each rail conversation is an `<a>` whose href holds `/messages/t/<id>` or `/messages/e2ee/t/<id>` | Seen working, 2026-10-14 |
+| `railRow`, `avatar` | The link sits in a `[role="row"]`, `[role="listitem"]` or `li`; a group's entry has two or more pictures | `link.closest(...)`; compare a group and a direct row (the count misread one, see above) |
 | name, snippet, time | The link's text runs are name, last message, `·`, time | Print `pageTexts(link)`; see the "Aktiv nu" note above |
 | `labels.unread`, `notUnread` | An unread row has a label with "unread" / "oläst"; "Mark as unread" does not count | Accessible names in both languages |
 | `loginForm`, `checkpointPaths` | The signed-out page has a login form; a doubted session goes to `/checkpoint/`, `/challenge/` or `/two_step_verification/` | Read the URL when it happens |
@@ -170,9 +197,11 @@ event) sends, and that the box empties after a send.
 
 - `tab` only finds an open tab matching the URL, else creates one; it never navigates. The plugin asks
   for `https://www.facebook.com/messages/` with `match: "prefix"` and nothing else, and the code
-  strings navigate themselves (`pageGoTo`).
+  strings navigate themselves (`pageGoTo`). Reading the rail does not move a tab that is on a thread
+  page: any messages page shows the rail.
 - The manifest's sites are `/messages/*`, `/api/graphql/*` and `/messaging/send/*`. A signed-out or
   checkpoint redirect lands outside them, so such a fetch may be refused instead of classified; check
   live and widen `sites` if so.
-- In the background the plugin only refreshes the status line: a probe and the list every 15 minutes
-  (up to 30 % later), 30 minutes after a page state or two failures in a row.
+- In the background the plugin only refreshes the status line: a probe and the list (the API, then
+  the rail) every 15 minutes (up to 30 % later), 30 minutes after a page state or two failures in a
+  row. Behind a PIN prompt the rail is not read, and the list is the API's alone.

@@ -43,7 +43,7 @@ for (const state of ["checkpoint", "signed-out"]) {
     await m.clock.advance(61 * SEC, m.settle);
     probeSays("signed-in");
     const probes = m.helper.runs("probe").length;
-    expect(await m.api.callTool("messenger_threads", {})).toContain("3 conversations");
+    expect(await m.api.callTool("messenger_threads", {})).toContain("4 conversations");
     expect(m.helper.runs("probe")).toHaveLength(probes + 1);
     expect(m.messenger.problem()).toBeNull();
     expect(m.clock.waiting()).toEqual([STATUS_MS]);
@@ -69,7 +69,11 @@ test("a PIN prompt blocks only the encrypted chats: the list and unencrypted cha
   await h.clock.advance(STATUS_MS, h.settle);
   await h.clock.advance(61 * SEC, h.settle);
   const out = await h.api.callTool("messenger_threads", {});
+  // The API's list alone: behind a PIN prompt the rail, and so the encrypted chats, are not read.
   expect(out).toContain("3 conversations");
+  expect(out).toContain(
+    "Route: Facebook's internal API. End-to-end encrypted chats are not in that API and are missing here: the Messenger tab shows a PIN prompt, so its rail was not read.",
+  );
   expect(out).toContain("enters their Messenger PIN in the Helper's tab");
   expect(await h.api.callTool("messenger_thread", { id: "1002" })).toContain("Weekend crew");
   await expect(h.api.callTool("messenger_thread", { id: "1001" })).rejects.toThrow(
@@ -114,8 +118,8 @@ test("concurrent calls share one probe", async () => {
     m.api.callTool("messenger_threads", {}),
     m.api.callTool("messenger_threads", {}),
   ]);
-  expect(a).toContain("3 conversations");
-  expect(b).toContain("3 conversations");
+  expect(a).toContain("4 conversations");
+  expect(b).toContain("4 conversations");
   expect(m.helper.runs("probe")).toHaveLength(probes + 1);
 });
 

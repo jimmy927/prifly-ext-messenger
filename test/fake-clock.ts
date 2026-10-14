@@ -1,6 +1,6 @@
 /** A clock the test moves by hand: timers fire as time is advanced, never on a real wait. */
 
-import type { Clock } from "../messenger";
+import type { Clock } from "../clock";
 
 export type FakeClock = {
   clock: Clock;

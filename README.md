@@ -11,8 +11,11 @@ OAuth, no public API, no second login.
 
 - **Reads run at once.** The list of conversations and unencrypted conversations come from Facebook's
   own internal API (the one facebook.com's web client uses), sent with your browser's cookies.
-- **End-to-end encrypted chats** exist only inside the page, so they are read in your Messenger tab:
-  one per call, paced. The tool says when a chat is end-to-end encrypted.
+- **End-to-end encrypted chats** exist only inside the page: they are not in the API's list, so they
+  are listed from the left rail of your Messenger tab, and read there one per call, paced. The tool
+  says when a chat is end-to-end encrypted.
+- **Every answer says its route** (a `Route:` line): Facebook's internal API, or your Messenger tab
+  and why the tab was used.
 - **Sending** always shows you a confirm card first, with the recipient and the exact text. Cancel and
   nothing is sent. Confirm and it goes out: through the internal API for an unencrypted chat, typed
   and submitted in your Messenger tab for an encrypted one. The session is told what was sent.
@@ -48,6 +51,8 @@ access; the risk of using this on your own account is yours.
 | `index.ts` | What prifly imports: `activate` |
 | `tools.ts` | The three MCP tools; the confirm card of a send |
 | `messenger.ts` | The core: which road a read or send takes, the probe, the cache, the background refresh |
+| `list.ts` | The list from the API and the rail together, and the `Route:` line of a list answer |
+| `clock.ts` | The real clock (the tests use a fake one) |
 | `web.ts`, `graph.ts` | Facebook's internal API: the requests, and reading their answers |
 | `page.ts`, `page-fns.ts`, `page-tokens.ts` | The code that runs in the tab, as ordinary typed functions sent with `fn.toString()` |
 | `selectors.ts` | Every role, aria label, path and English / Swedish word the page code looks for |

@@ -8,7 +8,9 @@
 import { join } from "node:path";
 import type { ExtensionTool } from "@prifly/extension-api";
 import { safeName, savePictures, short, transcript } from "./format";
-import { type Messenger, NOT_KNOWN } from "./messenger";
+import { sourceLine } from "./list";
+import type { Messenger, SendRoute, ThreadAnswer } from "./messenger";
+import { NOT_KNOWN } from "./problem";
 import type { ThreadRow } from "./results";
 
 export const MAX_TEXT = 4000;
@@ -51,31 +53,39 @@ async function threads(m: Messenger, args: Record<string, unknown>): Promise<str
   const limit = whole(args, "limit", 1, 100, 30);
   const unreadOnly = args["unreadOnly"] === true;
   const rows = (await m.list()).filter((row) => !unreadOnly || row.unread).slice(0, limit);
+  const route = sourceLine(m.state.source);
   const pin =
     m.problem()?.key === "pin"
       ? "\n\nEnd-to-end encrypted chats cannot be read until the reader enters their Messenger PIN in the Helper's tab."
       : "";
   if (rows.length === 0)
-    return `${unreadOnly ? "No unread conversations." : "No conversations were found."}${pin}`;
+    return `${unreadOnly ? "No unread conversations." : "No conversations were found."}\n${route}${pin}`;
   return [
     `${rows.length} conversation${rows.length === 1 ? "" : "s"}, newest first (id | name | state | last message):`,
+    route,
     ...rows.map(line),
   ]
     .join("\n")
     .concat(pin);
 }
 
+/** The line a conversation's transcript opens with: which road read it, and why. */
+function threadRoute(answer: ThreadAnswer): string {
+  if (answer.via === "api") return "Route: Facebook's internal API. Not end-to-end encrypted.";
+  const encrypted =
+    answer.read.e2ee && !answer.note.includes("encrypted")
+      ? " This conversation is end-to-end encrypted."
+      : "";
+  return `Route: the reader's Messenger tab, because ${answer.note}.${encrypted}`;
+}
+
 async function thread(m: Messenger, args: Record<string, unknown>): Promise<string> {
   const id = text(args, "id");
   const max = whole(args, "max", 1, 100, 30);
-  const { read, via, note } = await m.readThread(id, max);
+  const answer = await m.readThread(id, max);
+  const { read } = answer;
   const saved = await savePictures(join(m.api.folder, "threads", safeName(id)), read.messages);
   const name = m.row(id)?.name || read.name || id;
-  const how = read.e2ee
-    ? "This conversation is end-to-end encrypted: it was read in the reader's Messenger tab."
-    : via === "api"
-      ? "Not end-to-end encrypted: read through Facebook's API."
-      : "Read in the reader's Messenger tab.";
   const body =
     read.messages.length === 0 ? "No messages could be read." : transcript(read.messages, saved);
   const pictures =
@@ -84,7 +94,7 @@ async function thread(m: Messenger, args: Record<string, unknown>): Promise<stri
       : `\n\n${saved.size} picture${saved.size === 1 ? "" : "s"} saved; the paths are in the transcript.`;
   return [
     `Conversation with ${name} (${id}), the last ${read.messages.length} messages, oldest first.`,
-    `${how}${note === "" ? "" : ` ${note}`}`,
+    threadRoute(answer),
     body,
   ]
     .join("\n")
@@ -97,6 +107,13 @@ async function recipient(m: Messenger, id: string): Promise<ThreadRow | undefine
   return m.row(id);
 }
 
+/** The road a send takes, as the card and the answer say it. */
+function sendRoute(route: SendRoute): string {
+  return route.route === "api"
+    ? "Route: Facebook's internal API (/messaging/send/). Not end-to-end encrypted."
+    : `Route: typed and sent in the reader's Messenger tab, because ${route.why}.`;
+}
+
 async function send(m: Messenger, args: Record<string, unknown>): Promise<string> {
   const id = text(args, "id");
   const body = text(args, "text").trim();
@@ -107,43 +124,35 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
   // Settled before the card, so the card says the road the message really takes.
   const route = await m.routeOf(id);
   // A send in the page: a PIN prompt there stops it before the card is shown.
-  if (route === "page") m.mustBeReady(true);
+  if (route.route === "page") m.mustBeReady(true);
   if (m.api.confirm === undefined) {
     return "Not done: this prifly cannot show a confirm card, so nothing was sent. Update prifly.";
   }
-  const e2ee = m.isE2ee(id);
-  const how =
-    route === "api"
-      ? "Not end-to-end encrypted: sent through Facebook's own web client API."
-      : e2ee
-        ? "End-to-end encrypted chat: the text is typed into the Messenger tab and sent there."
-        : "The text is typed into the Messenger tab and sent there.";
+  const how = sendRoute(route);
   const confirmed = await m.api.confirm({
     title: "Send a Messenger message",
     summary: `Send to ${name}: “${short(body, 80)}”`,
     details: `To: ${name}${row?.isGroup === true ? " (group)" : ""} · conversation ${id}\n${how}\n\n${body}`,
   });
   if (!confirmed) return "Not done: you cancelled. Nothing was sent.";
-  if (route === "api") {
-    const sent = await m.sendViaApi(id, body);
-    if ("error" in sent) throw new Error(`Not sent: Facebook refused the message (${sent.error}).`);
-    return `Sent to ${name} (conversation ${id}, not end-to-end encrypted):\n${body}`;
+  try {
+    if (route.route === "page") await sendInPage(m, id, name, body);
+    else {
+      const sent = await m.sendViaApi(id, body);
+      if ("error" in sent)
+        throw new Error(`Not sent: Facebook refused the message (${sent.error}).`);
+    }
+  } catch (caught) {
+    // Whatever became of the message, the answer says which road it took.
+    const message = caught instanceof Error ? caught.message : String(caught);
+    throw new Error(`${message}\n${how}`);
   }
-  return await sendInPage(m, id, name, body, e2ee);
+  return `Sent to ${name} (conversation ${id}).\n${how}\n${body}`;
 }
 
-async function sendInPage(
-  m: Messenger,
-  id: string,
-  name: string,
-  body: string,
-  e2ee: boolean,
-): Promise<string> {
+async function sendInPage(m: Messenger, id: string, name: string, body: string): Promise<void> {
   const done = await m.sendInPage(id, body);
-  if (done.sent) {
-    const kind = e2ee ? "end-to-end encrypted, " : "";
-    return `Sent to ${name} (conversation ${id}, ${kind}sent in the Messenger tab):\n${body}`;
-  }
+  if (done.sent) return;
   if (done.reason.startsWith("unknown")) {
     throw new Error(`${NOT_KNOWN} (${done.reason.slice("unknown: ".length)})`);
   }
