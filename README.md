@@ -29,7 +29,7 @@ The plugin never answers a checkpoint or a PIN prompt: it tells you, and you dea
 
 - A paired **prifly Helper** with **user scripts switched on** (Settings → Browser Helper).
 - You signed in to Facebook in that browser.
-- prifly with `api.confirm` and `api.status` (`@prifly/extension-api` v0.6.0). On an older prifly a
+- prifly with `api.confirm` and `api.status` (`@prifly/extension-api` v0.7.0). On an older prifly a
   send answers "Not done" and sends nothing.
 
 ## Footprint

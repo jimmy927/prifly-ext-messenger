@@ -240,12 +240,11 @@ test("a send always shows a confirm card with the recipient and the exact text f
   expect(h.api.confirms).toHaveLength(1);
   const card = h.api.confirms[0]?.spec;
   expect(card?.title).toBe("Send a Messenger message");
-  expect(card?.summary).toContain("Weekend crew");
-  expect(card?.details).toContain("To: Weekend crew (group) · conversation 1002");
-  expect(card?.details).toContain(
-    "\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.\n",
+  expect(card?.summary).toBe("Send this message to Weekend crew on Messenger.");
+  expect(card?.content).toBe("To: Weekend crew (group)\n\nBe there at 5\nbring cake");
+  expect(card?.details).toBe(
+    "Conversation: 1002\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.",
   );
-  expect(card?.details).toEndWith("\n\nBe there at 5\nbring cake");
   expect(out).toBe(
     "Sent to Weekend crew (conversation 1002).\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.\nBe there at 5\nbring cake",
   );
@@ -282,13 +281,26 @@ test("a cancelled card sends nothing, by either road", async () => {
   expect(h.helper.runs("send")).toEqual([]);
 });
 
+test("the card keeps the message text in content and the thread id out of summary and content", async () => {
+  h = await start();
+  await h.api.callTool("messenger_send", { id: "1002", text: "Be there at 5" });
+  const card = h.api.confirms[0]?.spec;
+  expect(card?.content).toContain("Be there at 5");
+  expect(card?.summary).not.toContain("1002");
+  expect(card?.content).not.toContain("1002");
+  expect(card?.details).toContain("1002");
+});
+
 test("an encrypted send is typed and submitted in the page, never through the API", async () => {
   h = await start();
   h.messenger.state.e2ee = ["1001"];
   const out = await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
   const route =
     "Route: typed and sent in the reader's Messenger tab, because it is end-to-end encrypted.";
-  expect(h.api.confirms[0]?.spec.details).toContain(`\n${route}\n`);
+  expect(h.api.confirms[0]?.spec.summary).toBe(
+    "Send this message to Ada Lovelace on Messenger through the Messenger tab.",
+  );
+  expect(h.api.confirms[0]?.spec.details).toContain(`\n${route}`);
   expect(out).toBe(`Sent to Ada Lovelace (conversation 1001).\n${route}\nOn my way`);
   const [run] = h.helper.runs("send");
   expect(run?.options).toMatchObject({ retry: "never" });

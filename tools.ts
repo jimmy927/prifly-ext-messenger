@@ -7,7 +7,7 @@
 
 import { join } from "node:path";
 import type { ExtensionTool } from "@prifly/extension-api";
-import { safeName, savePictures, short, transcript } from "./format";
+import { safeName, savePictures, transcript } from "./format";
 import { sourceLine } from "./list";
 import type { Messenger, SendRoute, ThreadAnswer } from "./messenger";
 import { NOT_KNOWN } from "./problem";
@@ -129,10 +129,13 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
     return "Not done: this prifly cannot show a confirm card, so nothing was sent. Update prifly.";
   }
   const how = sendRoute(route);
+  // The summary and content are for the reader; ids and the route go under Details.
+  const where = route.route === "page" ? " through the Messenger tab" : "";
   const confirmed = await m.api.confirm({
     title: "Send a Messenger message",
-    summary: `Send to ${name}: “${short(body, 80)}”`,
-    details: `To: ${name}${row?.isGroup === true ? " (group)" : ""} · conversation ${id}\n${how}\n\n${body}`,
+    summary: `Send this message to ${name} on Messenger${where}.`,
+    content: `To: ${name}${row?.isGroup === true ? " (group)" : ""}\n\n${body}`,
+    details: `Conversation: ${id}\n${how}`,
   });
   if (!confirmed) return "Not done: you cancelled. Nothing was sent.";
   try {
