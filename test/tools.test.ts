@@ -243,7 +243,7 @@ test("a send always shows a confirm card with the recipient and the exact text f
   expect(card?.summary).toBe("Send this message to Weekend crew on Messenger.");
   expect(card?.content).toBe("To: Weekend crew (group)\n\nBe there at 5\nbring cake");
   expect(card?.details).toBe(
-    "Conversation: 1002\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.",
+    "Conversation: 1002\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.\n\nBe there at 5\nbring cake",
   );
   expect(out).toBe(
     "Sent to Weekend crew (conversation 1002).\nRoute: Facebook's internal API (/messaging/send/). Not end-to-end encrypted.\nBe there at 5\nbring cake",
@@ -289,6 +289,14 @@ test("the card keeps the message text in content and the thread id out of summar
   expect(card?.summary).not.toContain("1002");
   expect(card?.content).not.toContain("1002");
   expect(card?.details).toContain("1002");
+});
+
+test("on a prifly that drops content, the card still shows the exact text", async () => {
+  h = await start({ dropsContent: true });
+  await h.api.callTool("messenger_send", { id: "1002", text: "Be there at 5" });
+  const card = h.api.confirms[0]?.spec;
+  expect(card?.content).toBeUndefined();
+  expect(card?.details).toContain("Be there at 5");
 });
 
 test("an encrypted send is typed and submitted in the page, never through the API", async () => {

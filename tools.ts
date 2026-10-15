@@ -129,13 +129,16 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
     return "Not done: this prifly cannot show a confirm card, so nothing was sent. Update prifly.";
   }
   const how = sendRoute(route);
-  // The summary and content are for the reader; ids and the route go under Details.
+  // The summary and content are for the reader; ids and the route go under Details. The text is
+  // repeated at the end of Details: a prifly older than extension-api 0.7.0 drops `content`, and
+  // the reader must still see the exact text before they confirm. Nothing tells us which prifly
+  // this is, so the text is always repeated.
   const where = route.route === "page" ? " through the Messenger tab" : "";
   const confirmed = await m.api.confirm({
     title: "Send a Messenger message",
     summary: `Send this message to ${name} on Messenger${where}.`,
     content: `To: ${name}${row?.isGroup === true ? " (group)" : ""}\n\n${body}`,
-    details: `Conversation: ${id}\n${how}`,
+    details: `Conversation: ${id}\n${how}\n\n${body}`,
   });
   if (!confirmed) return "Not done: you cancelled. Nothing was sent.";
   try {

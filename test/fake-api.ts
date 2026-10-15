@@ -191,6 +191,8 @@ export function fakeApi(
     helper?: ExtensionHelperApi;
     /** No `api.confirm` and `api.status`, as on a prifly that predates them. */
     old?: boolean;
+    /** A prifly older than extension-api 0.7.0: its confirm card drops `content`. */
+    dropsContent?: boolean;
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
@@ -213,7 +215,11 @@ export function fakeApi(
       ? {}
       : {
           confirm: async (spec) => {
-            fake.confirms.push({ spec, answer: confirmAnswer });
+            const { content: _dropped, ...shown } = spec;
+            fake.confirms.push({
+              spec: options.dropsContent === true ? shown : spec,
+              answer: confirmAnswer,
+            });
             return confirmAnswer;
           },
           status: (text) => void fake.statuses.push(text),
