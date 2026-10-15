@@ -51,6 +51,8 @@ function first(body: string, patterns: RegExp[]): string {
 }
 
 function userOf(reply: Fetched): string {
+  // A page that says the user is 0 is a login page, whatever cookie was left behind.
+  if (/"USER_ID":\s*"0"/.test(reply.body)) return "";
   const cookie = reply.cookies[USER_COOKIE] ?? "";
   if (/^[0-9]+$/.test(cookie) && cookie !== "0") return cookie;
   const id = first(reply.body, USER_ID);

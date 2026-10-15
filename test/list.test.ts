@@ -125,9 +125,29 @@ test("behind a PIN prompt the rail is not read: the API's list alone, or the API
   const read = await readList(pin.given);
   expect(read.ok && read.value.source).toEqual({ via: "api", note, fromPage: 0 });
   expect(pin.asked).toEqual(["api"]);
+  const withKnownChat = reads(ok([row("2")]), ok([row("9")]), {
+    blocked: note,
+    known: [row("1", { e2ee: true })],
+  });
+  const kept = await readList(withKnownChat.given);
+  if (!kept.ok) throw new Error(kept.message);
+  expect(kept.value.rows.map((r) => r.id)).toEqual(["2", "1"]);
+  expect(kept.value.source).toEqual({ via: "api", note, fromPage: 1 });
+  expect(sourceLine(kept.value.source)).toBe(
+    `Route: Facebook's internal API. The rail of the Messenger tab was not read: ${note}. 1 end-to-end encrypted chat already known from an earlier read of the rail is listed; others may be missing.`,
+  );
   const both = reads(failed, ok([row("1")]), { blocked: note });
   expect(await readList(both.given)).toEqual(failed);
   expect(both.asked).toEqual(["api"]);
+});
+
+test("when the rail fails the known encrypted chats stay in the list", async () => {
+  const dead: Read<ThreadRow[]> = { ok: false, kind: "timeout", message: "timeout" };
+  const { given } = reads(ok([row("2")]), dead, { known: [row("1", { e2ee: true })] });
+  const read = await readList(given);
+  if (!read.ok) throw new Error(read.message);
+  expect(read.value.rows.map((r) => r.id)).toEqual(["2", "1"]);
+  expect(read.value.source.fromPage).toBe(1);
 });
 
 test("a refusal (signed out, checkpoint, slow down) is never answered from the rail", async () => {

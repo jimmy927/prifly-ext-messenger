@@ -87,6 +87,17 @@ test("a login form served at /messages/ itself (no redirect, no cookie, user 0) 
   ).toEqual({ ok: true, value: { state: "signed-out" } });
 });
 
+test("a login page served with a leftover c_user cookie is still signed out", () => {
+  const body = saved("facebook-signed-out");
+  const read = parseSite({
+    status: 200,
+    url: "https://www.facebook.com/messages/",
+    body,
+    cookies: { c_user: "9000" },
+  });
+  expect(read).toEqual({ ok: true, value: { state: "signed-out" } });
+});
+
 test("a page with no user and no tokens at all is signed out, not an error", () => {
   const read = parseSite({
     status: 200,

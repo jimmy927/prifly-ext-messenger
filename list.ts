@@ -102,14 +102,16 @@ export async function readList(reads: ListReads): Promise<Read<Listed>> {
     const source: ListSource =
       reads.railBlocked === ""
         ? { via: "api+known", note: "", fromPage: rows.length - api.length }
-        : { via: "api", note: reads.railBlocked, fromPage: 0 };
+        : { via: "api", note: reads.railBlocked, fromPage: rows.length - api.length };
     return { ok: true, value: { rows, source } };
   }
   const read = await rail();
   if (!read.ok) {
     reads.log("list_rail_failed", { kind: read.kind, message: read.message.slice(0, 200) });
     const note = `the Messenger tab's rail could not be read (${read.message})`;
-    return { ok: true, value: { rows: api, source: { via: "api", note, fromPage: 0 } } };
+    const rows = withKnown(api, reads.known);
+    const source: ListSource = { via: "api", note, fromPage: rows.length - api.length };
+    return { ok: true, value: { rows, source } };
   }
   const rows = mergeRows(api, read.value);
   const source: ListSource = { via: "api+page", note: "", fromPage: countFromPage(api, rows) };
@@ -120,20 +122,29 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
+/** "1 … is listed" / "2 … are listed", for chats known from an earlier read of the rail. */
+function listed(count: number, what: string): string {
+  return `${[String(count), what].filter(Boolean).join(" ")} already known from an earlier read of the rail ${count === 1 ? "is" : "are"} listed`;
+}
+
+/** The line for the API's list when the rail was asked for but not read. */
+function apiOnlyLine(source: ListSource): string {
+  if (source.fromPage === 0) {
+    return `Route: Facebook's internal API. End-to-end encrypted chats are not in that API and are missing here: ${source.note}.`;
+  }
+  const what = source.fromPage === 1 ? "end-to-end encrypted chat" : "end-to-end encrypted chats";
+  return `Route: Facebook's internal API. The rail of the Messenger tab was not read: ${source.note}. ${listed(source.fromPage, what)}; others may be missing.`;
+}
+
 /** The line a list answer opens with: which road served it, and why another was not taken. */
 export function sourceLine(source: ListSource | null): string {
   if (source === null) return "Route: not recorded (this list was read by an older version).";
   if (source.via === "page") {
     return `Route: the left rail of the reader's Messenger tab, because Facebook's internal API failed (${source.note}).`;
   }
-  if (source.via === "api") {
-    return `Route: Facebook's internal API. End-to-end encrypted chats are not in that API and are missing here: ${source.note}.`;
-  }
+  if (source.via === "api") return apiOnlyLine(source);
   if (source.via === "api+known") {
-    const known =
-      source.fromPage === 0
-        ? "none are known yet"
-        : `${source.fromPage} already known from an earlier read of the rail ${source.fromPage === 1 ? "is" : "are"} listed`;
+    const known = source.fromPage === 0 ? "none are known yet" : listed(source.fromPage, "");
     return `Route: Facebook's internal API, no Messenger tab opened. End-to-end encrypted chats are not in that API: ${known}. Ask with include_encrypted: true to read the rail in the Messenger tab.`;
   }
   if (source.fromPage === 0) {
