@@ -2,7 +2,8 @@
  * The tools every session sees as `mcp__prifly__messenger_*`. Reads run at once. A send always shows
  * the reader a confirm card first (`api.confirm`) with the recipient and the exact text, and goes
  * out only on their click: through Facebook's API for an unencrypted conversation, typed and
- * submitted in the Messenger tab for an end-to-end encrypted one.
+ * submitted in the Messenger tab for an end-to-end encrypted one. A Messenger tab is opened only for
+ * an encrypted chat (a read, a send) or when `messenger_threads` is asked for `include_encrypted`.
  */
 
 import { join } from "node:path";
@@ -52,7 +53,8 @@ function line(row: ThreadRow): string {
 async function threads(m: Messenger, args: Record<string, unknown>): Promise<string> {
   const limit = whole(args, "limit", 1, 100, 30);
   const unreadOnly = args["unreadOnly"] === true;
-  const rows = (await m.list()).filter((row) => !unreadOnly || row.unread).slice(0, limit);
+  const rail = args["include_encrypted"] === true;
+  const rows = (await m.list({ rail })).filter((row) => !unreadOnly || row.unread).slice(0, limit);
   const route = sourceLine(m.state.source);
   const pin =
     m.problem()?.key === "pin"
@@ -119,12 +121,14 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
   const body = text(args, "text").trim();
   if (body.length > MAX_TEXT) throw new Error(`text is longer than ${MAX_TEXT} characters.`);
   await m.ensureReady(false);
-  const row = await recipient(m, id);
-  const name = row?.name || id;
-  // Settled before the card, so the card says the road the message really takes.
+  await recipient(m, id);
+  // Settled before the card, so the card says the road the message really takes. It may have read
+  // the rail to find an encrypted chat, so the recipient is looked up after it.
   const route = await m.routeOf(id);
-  // A send in the page: a PIN prompt there stops it before the card is shown.
-  if (route.route === "page") m.mustBeReady(true);
+  const row = m.row(id);
+  const name = row?.name || id;
+  // A send in the page: a PIN prompt in the tab stops it before the card is shown.
+  if (route.route === "page") await m.checkPage();
   if (m.api.confirm === undefined) {
     return "Not done: this prifly cannot show a confirm card, so nothing was sent. Update prifly.";
   }
@@ -180,7 +184,7 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
     {
       name: "messenger_threads",
       description:
-        "Lists the reader's Facebook Messenger conversations (id, name, unread, end-to-end encrypted, last message), newest first. Answers at once; a read under two minutes old is reused.",
+        "Lists the reader's Facebook Messenger conversations (id, name, unread, end-to-end encrypted, last message), newest first, through Facebook's internal API with no browser tab. End-to-end encrypted chats are not in that API: only the ones already known from an earlier read are listed. Set include_encrypted to read the rest from the left rail of the reader's Messenger tab, which opens a tab (slower, paced). A read under two minutes old is reused.",
       inputSchema: {
         type: "object",
         properties: {
@@ -191,6 +195,11 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
             maximum: 100,
             description: "At most this many; default 30.",
           },
+          include_encrypted: {
+            type: "boolean",
+            description:
+              "Also read the end-to-end encrypted chats, from the left rail of the reader's Messenger tab (opens a tab). Default false: only the API's list and the encrypted chats already known.",
+          },
         },
         additionalProperties: false,
       },
@@ -199,7 +208,7 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
     {
       name: "messenger_thread",
       description:
-        "Reads one Messenger conversation by id (from messenger_threads): its last messages as a transcript, oldest first, and whether it is end-to-end encrypted. Encrypted chats are read in the reader's Messenger tab, one at a time and paced; pictures read there are saved to disk with their paths in the transcript.",
+        "Reads one Messenger conversation by id (from messenger_threads): its last messages as a transcript, oldest first, and whether it is end-to-end encrypted. Unencrypted chats are read through Facebook's internal API with no browser tab. Encrypted chats are read in the reader's Messenger tab (it opens one), one at a time and paced; pictures read there are saved to disk with their paths in the transcript.",
       inputSchema: {
         type: "object",
         properties: {
@@ -223,7 +232,7 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
     {
       name: "messenger_send",
       description:
-        "Sends a text message in one Messenger conversation. The reader first sees a confirm card with the recipient and the exact text; it is sent only if they confirm, and the answer says what was sent or that they cancelled.",
+        "Sends a text message in one Messenger conversation. The reader first sees a confirm card with the recipient and the exact text; it is sent only if they confirm, and the answer says what was sent or that they cancelled. An unencrypted chat is sent through Facebook's internal API with no browser tab; an end-to-end encrypted chat is typed and sent in the reader's Messenger tab, which comes to the front.",
       inputSchema: {
         type: "object",
         properties: {

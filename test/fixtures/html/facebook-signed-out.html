@@ -1,0 +1,16 @@
+<!-- Invented facebook.com answer for a signed-out reader (the login page, as served at /login/?next=...).
+     It carries tokens for its own login form, but the user is "0". -->
+<!DOCTYPE html>
+<html lang="en" id="facebook">
+<head>
+<title>Log in to Facebook</title>
+<script type="application/json" data-sjs>{"require":[["ScheduledServerJS","handle",null,[{"__bbox":{"define":[["DTSGInitialData",[],{"token":"logged-out-dtsg"},258],["LSD",[],{"token":"logged-out-lsd"},323],["CurrentUserInitialData",[],{"ACCOUNT_ID":"0","USER_ID":"0","NAME":""},270]]}}]]]}</script>
+</head>
+<body>
+<form id="login_form" action="/login/device-based/regular/login/" method="post">
+  <input name="email" type="text" />
+  <input name="pass" type="password" />
+  <button type="submit" name="login">Log in</button>
+</form>
+</body>
+</html>

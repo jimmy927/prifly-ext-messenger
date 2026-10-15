@@ -1,8 +1,8 @@
-/** The page code that sends in an end-to-end encrypted chat, and the one that reads the tokens. */
+/** The page code that sends in an end-to-end encrypted chat. */
 
 import { expect, test } from "bun:test";
-import { sendCode, tokensCode } from "../page";
-import { parseSend, parseTokens } from "../results";
+import { sendCode } from "../page";
+import { parseSend } from "../results";
 import { html, pageEnv, runCode } from "./page-env";
 
 const T = "https://www.facebook.com/messages/e2ee/t/1001/";
@@ -89,32 +89,4 @@ test("send says not filled when there is no composer or the text did not land, a
     reason: "not-in-box",
   });
   expect(clicked).toEqual([]);
-});
-
-test("tokens are read from the page's modules, else its inline JSON; doc ids by query name", async () => {
-  const window = pageEnv(
-    '<script type="application/json">{"x":["LSD",[],{"token":"inline-lsd"}],"USER_ID":"42"}</script>',
-    T,
-  );
-  const modules: Record<string, unknown> = {
-    DTSGInitialData: { token: "dtsg" },
-    MessengerGraphQLThreadlistFetcher_facebookRelayOperation: "123456789",
-    MessengerGraphQLThreadFetcher$Parameters: { params: { id: "987654321" } },
-  };
-  (window as unknown as { require: (name: string) => unknown }).require = (name) => {
-    if (!(name in modules)) throw new Error(`Requiring unknown module "${name}"`);
-    return modules[name];
-  };
-  const tokens = parseTokens(await runCode(tokensCode(), window));
-  expect(tokens).toEqual({
-    fbDtsg: "dtsg",
-    lsd: "inline-lsd",
-    userId: "42",
-    docIds: {
-      MessengerGraphQLThreadlistFetcher: "123456789",
-      MessengerGraphQLThreadFetcher: "987654321",
-    },
-  });
-  expect(parseTokens(await runCode(tokensCode(), pageEnv("<p>signed out</p>", T)))).toBeNull();
-  expect(parseTokens({ fb_dtsg: "a", lsd: "b", userId: "0" })).toBeNull();
 });

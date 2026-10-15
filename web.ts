@@ -3,11 +3,11 @@
  * answer. Nothing here sends anything: `messenger.ts` does that through `helper.ts`, with the
  * browser's cookies.
  *
- * Reads are `POST /api/graphql/`, form-urlencoded, carrying the page's `fb_dtsg` and `lsd` (read from
- * the page once, `tokensCode`) and a `doc_id`. The two reads were checked live on 2026-10-14 with
- * the doc ids in `DOC_IDS`: the server still takes them, although facebook.com/messages itself no
- * longer loads these queries (it fills its list over Lightspeed), so the page lookup in
- * `pageTokens` finds nothing there and these ids are what is sent. The unencrypted send is
+ * Reads are `POST /api/graphql/`, form-urlencoded, carrying `fb_dtsg` and `lsd` (read from the HTML of
+ * facebook.com/messages/, fetched with the browser's cookies: `site.ts`) and a `doc_id`. The two
+ * reads were checked live on 2026-10-14 with the doc ids in `DOC_IDS`: the server still takes them,
+ * although facebook.com/messages itself no longer loads these queries (it fills its list over
+ * Lightspeed), so these built-in ids are what is sent. The unencrypted send is
  * `POST /messaging/send/`, with the same tokens; it is still UNVERIFIED (docs/page-notes.md).
  */
 
@@ -27,32 +27,17 @@ export const SEND_URL = `${ORIGIN}/messaging/send/`;
 
 export type DocName = "MessengerGraphQLThreadlistFetcher" | "MessengerGraphQLThreadFetcher";
 
-/**
- * The doc ids the server answered on 2026-10-14. A doc id the page itself has under the same query
- * name (`pageTokens`) is sent instead, but live the page has none.
- */
+/** The doc ids the server answered on 2026-10-14. */
 export const DOC_IDS: Record<DocName, string> = {
   MessengerGraphQLThreadlistFetcher: "3426149104143726",
   MessengerGraphQLThreadFetcher: "1498317363570230",
 };
-
-export const DOC_NAMES = Object.keys(DOC_IDS) as DocName[];
-
-/** Which doc id each query is sent with, and where it came from: for the log. */
-export function docIdsInUse(found: Record<string, string>): string {
-  return DOC_NAMES.map((name) =>
-    found[name] === undefined
-      ? `${name}=${DOC_IDS[name]} (built in)`
-      : `${name}=${found[name]} (page)`,
-  ).join(", ");
-}
 
 /** What a request needs of the page. */
 export type Creds = {
   fbDtsg: string;
   lsd: string;
   userId: string;
-  docIds: Record<string, string>;
 };
 
 export type Recipe<T> = {
@@ -115,7 +100,7 @@ function graphql<T>(
           fb_api_req_friendly_name: name,
           server_timestamps: "true",
           variables: JSON.stringify(variables),
-          doc_id: creds.docIds[name] ?? DOC_IDS[name],
+          doc_id: DOC_IDS[name],
         },
         creds,
         name,

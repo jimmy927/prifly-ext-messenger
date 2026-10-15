@@ -30,7 +30,7 @@ function sourceOf(value: unknown): ListSource | null {
     unknown
   >;
   const via = found["via"];
-  if (via !== "api" && via !== "api+page" && via !== "page") return null;
+  if (via !== "api" && via !== "api+known" && via !== "api+page" && via !== "page") return null;
   const note = typeof found["note"] === "string" ? found["note"] : "";
   return { via, note, fromPage: Number(found["fromPage"]) || 0 };
 }

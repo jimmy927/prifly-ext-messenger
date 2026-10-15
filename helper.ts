@@ -45,7 +45,13 @@ export type Failure = { ok: false; kind: FailKind; message: string };
 export type Outcome = { ok: true; value: unknown } | Failure;
 
 /** A fetch's answer, as the rest of the plugin reads it. */
-export type Fetched = { status: number; url: string; body: string };
+export type Fetched = {
+  status: number;
+  url: string;
+  body: string;
+  /** The cookies asked for with `cookies`, by name. */
+  cookies: Record<string, string>;
+};
 export type FetchOutcome = { ok: true; value: Fetched } | Failure;
 
 /** Why the Helper cannot be used now, or "ready". */
@@ -79,7 +85,10 @@ export type Helper = Calls & {
   /** One handler; a second call replaces it. */
   onStatus(handler: () => void): void;
   /** A request with the browser's cookies, in the API lane. A send is never sent twice. */
-  fetch(request: HelperFetchRequest, options: { retry: "safe" | "never" }): Promise<FetchOutcome>;
+  fetch(
+    request: HelperFetchRequest,
+    options: { retry: "safe" | "never"; cookies?: string[] },
+  ): Promise<FetchOutcome>;
   /** Runs `body` with nothing else of this plugin touching the tab until it ends. */
   sequence<T>(body: (calls: Calls) => Promise<T>): Promise<T>;
 };
@@ -114,7 +123,12 @@ function wantsReload(value: unknown): boolean {
 }
 
 function fetched(answer: HelperFetchResponse): Fetched {
-  return { status: answer.status, url: answer.url, body: answer.body ?? "" };
+  return {
+    status: answer.status,
+    url: answer.url,
+    body: answer.body ?? "",
+    cookies: answer.cookies ?? {},
+  };
 }
 
 class Link implements Helper {
@@ -151,11 +165,15 @@ class Link implements Helper {
 
   async fetch(
     request: HelperFetchRequest,
-    options: { retry: "safe" | "never" },
+    options: { retry: "safe" | "never"; cookies?: string[] },
   ): Promise<FetchOutcome> {
     if (this.helper === undefined) return NONE;
     try {
-      const answer = await this.helper.fetch(request, { site: API_SITE, retry: options.retry });
+      const answer = await this.helper.fetch(request, {
+        site: API_SITE,
+        retry: options.retry,
+        ...(options.cookies === undefined ? {} : { cookies: options.cookies }),
+      });
       if (isUnknown(answer) || !("status" in answer)) return LOST;
       return { ok: true, value: fetched(answer) };
     } catch (caught) {

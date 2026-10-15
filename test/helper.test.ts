@@ -164,3 +164,23 @@ test("a fetch whose answer was lost is 'unknown'; a rejection is a small result"
     kind: "not-paired",
   });
 });
+
+test("a fetch passes the cookies it asks for on, and the answer carries them back by name", async () => {
+  const { fake, helper } = made();
+  const out = await helper.fetch(
+    { url: "https://www.facebook.com/messages/", redirect: "follow" },
+    { retry: "safe", cookies: ["c_user", "xs"] },
+  );
+  expect(fake.fetches()[0]?.options).toEqual({
+    site: "facebook.com:api",
+    retry: "safe",
+    cookies: ["c_user", "xs"],
+  });
+  // The fake browser holds c_user only, so only that comes back; the final URL is exposed.
+  expect(out).toMatchObject({
+    ok: true,
+    value: { url: "https://www.facebook.com/messages/", cookies: { c_user: "9000" } },
+  });
+  expect(fake.tabs()).toEqual([]);
+  expect(fake.runs()).toEqual([]);
+});

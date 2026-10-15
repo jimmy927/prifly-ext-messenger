@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKOFF_MS, STATUS_MS } from "../messenger";
+import { SITE_URL } from "../site";
 import { type Harness, module, start } from "./harness";
 
 const ROOT = join(import.meta.dir, "..");
@@ -45,16 +46,20 @@ test("running never shows a chip or a flag", async () => {
 
 test("the status line names the browser and the count", async () => {
   h = await start();
-  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 4 conversations");
+  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 3 conversations");
 });
 
-test("a PIN prompt is the status line, until the page is clear", async () => {
+test("a PIN prompt is the status line, until the tab is looked at again and is clear", async () => {
   h = await start();
   h.helper.answer("probe", { version: "2026-10-b", state: "pin-needed", user: "", lang: "en" });
-  await h.clock.advance(STATUS_MS, h.settle);
+  await h.api.callTool("messenger_threads", { include_encrypted: true });
   expect(h.api.statuses.at(-1)).toBe("Enter your Messenger PIN in the Helper's tab");
-  h.helper.answer("probe", { version: "2026-10-b", state: "signed-in", user: "", lang: "en" });
+  // The background fetch cannot see a PIN prompt, so it does not clear it.
   await h.clock.advance(BACKOFF_MS, h.settle);
+  expect(h.api.statuses.at(-1)).toBe("Enter your Messenger PIN in the Helper's tab");
+  expect(h.helper.runs("probe")).toHaveLength(1);
+  h.helper.answer("probe", { version: "2026-10-b", state: "signed-in", user: "", lang: "en" });
+  await h.api.callTool("messenger_threads", { include_encrypted: true });
   expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 4 conversations");
 });
 
@@ -64,7 +69,7 @@ test("the Helper going away is the status line at once", async () => {
   expect(h.api.statuses.at(-1)).toBe("Set up the prifly Helper");
 });
 
-test("the background refresh runs at most every 15 minutes and reads only the list", async () => {
+test("the background refresh runs at most every 15 minutes, fetches only, and opens no tab", async () => {
   h = await start();
   expect(h.clock.waiting()).toEqual([STATUS_MS]);
   const fetches = h.helper.fetches().length;
@@ -72,20 +77,17 @@ test("the background refresh runs at most every 15 minutes and reads only the li
   expect(h.helper.fetches()).toHaveLength(fetches);
   await h.clock.advance(1, h.settle);
   expect(h.helper.fetches().map((f) => f.name)).toEqual([
+    SITE_URL,
     "MessengerGraphQLThreadlistFetcher",
+    SITE_URL,
     "MessengerGraphQLThreadlistFetcher",
   ]);
-  expect(h.helper.runs().map((r) => r.kind)).toEqual([
-    "probe",
-    "tokens",
-    "threads",
-    "probe",
-    "threads",
-  ]);
+  expect(h.helper.runs()).toEqual([]);
+  expect(h.helper.tabs()).toEqual([]);
 });
 
 test("the status line is set only when it changes", async () => {
   h = await start();
   await h.clock.advance(STATUS_MS, h.settle);
-  expect(h.api.statuses).toEqual(["Connected through Chrome 154 · 4 conversations"]);
+  expect(h.api.statuses).toEqual(["Connected through Chrome 154 · 3 conversations"]);
 });

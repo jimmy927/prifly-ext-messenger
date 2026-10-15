@@ -2,52 +2,44 @@
  * The plugin's core: what it knows of the reader's Messenger, how it reads and sends, and when.
  *
  * Two roads, both through the prifly Helper in the reader's own browser:
- *  - Facebook's internal API (`web.ts`): the list of conversations, unencrypted conversations, and
- *    sending to them. Requests go with the browser's cookies; the page's tokens and doc ids are read
- *    from the tab once and kept until Facebook stops taking them.
+ *  - Facebook's internal API (`web.ts`, `site.ts`): the sign-in probe and the tokens (one GET of
+ *    facebook.com/messages/ with the browser's cookies), the list of conversations, unencrypted
+ *    conversations, and sending to them. Plain fetches; no tab is ever opened for them.
  *  - The page itself (`page.ts`): end-to-end encrypted chats, whose text exists only in the page.
- *    One read or one send per call, in the one background tab, paced. Also the probe (signed in,
- *    checkpoint, PIN) and the page's left rail: the API's list has no encrypted chats, so they are
- *    taken from the rail (`list.ts`), and when the API fails the whole list is.
+ *    One read or one send per call, in the one background tab, paced. Also the page's PIN check
+ *    (`pin-needed`, `reprobe`) and the left rail, which lists the encrypted chats: the API's list
+ *    has none. The tab is opened only when a tool call needs it: a read or send in an encrypted
+ *    chat, or `messenger_threads` with `include_encrypted`.
  *
- * In the background it only refreshes the status line: a probe and the list, every 15 minutes at the
- * most (30 after a page state such as a PIN prompt), and only while the Helper is connected.
+ * In the background it only refreshes the status line: the fetched probe and the API's list, every
+ * 15 minutes at the most (30 after a page state such as a checkpoint), and only while the Helper is
+ * connected. It never touches a tab.
  */
 
 import type { ExtensionApi } from "@prifly/extension-api";
 import type { Clock } from "./clock";
 import { errorOf, type Sent } from "./graph";
-import type { Calls, Helper, RunOptions } from "./helper";
+import type { Helper } from "./helper";
 import { type Listed, type Read, readList } from "./list";
-import {
-  PAGE_VERSION,
-  probeCode,
-  reprobeCode,
-  sendCode,
-  threadCode,
-  threadsCode,
-  tokensCode,
-} from "./page";
+import { sendCode, threadCode } from "./page";
 import { NOT_KNOWN, PROBLEM_FALLBACK, type Problem, problemOf, whyNot } from "./problem";
 import {
   type Probe,
   type ProbeState,
-  parseProbe,
   parseSend,
   parseThread,
-  parseThreads,
-  parseTokens,
   type SendResult,
   type ThreadRead,
   type ThreadRow,
 } from "./results";
 import { SELECTORS } from "./selectors";
+import { parseSite, type SiteRead, siteRequest, USER_COOKIE } from "./site";
 import { type State, saveState } from "./state";
 import { statusLine } from "./status";
+import { TabRoute } from "./tab";
 import {
   type Creds,
   classify,
-  docIdsInUse,
   offlineId,
   type Recipe,
   sendText,
@@ -62,9 +54,11 @@ export const STATUS_MS = 15 * 60_000;
 export const BACKOFF_MS = 30 * 60_000;
 /** A page state (PIN, checkpoint, signed out) is looked at again at most this often. */
 export const RECHECK_MS = 60_000;
-/** A tab that shows the PIN prompt is reloaded once to see it again, and not oftener than this. */
-export const RELOAD_MS = 10 * 60_000;
 export const LIST_LIMIT = 40;
+
+function notListed(id: string): string {
+  return `Not sent: ${id} is not a conversation from messenger_threads. List the conversations first (include_encrypted: true for end-to-end encrypted chats) and use an id from there.`;
+}
 
 export type Access = ProbeState | "unknown";
 
@@ -84,10 +78,9 @@ export class Messenger {
   private failures = 0;
   private backedOff = false;
   private lastTry = 0;
-  private lastReload = -RELOAD_MS;
-  private tabPath = "";
   private shown = "";
   private running: Promise<void> | null = null;
+  private runningRail = false;
   private ticking: Promise<void> | null = null;
   private cancel: (() => void) | null = null;
   private stopped = true;
@@ -96,6 +89,7 @@ export class Messenger {
   readonly helper: Helper;
   readonly state: State;
   private readonly clock: Clock;
+  private readonly tab: TabRoute;
   private readonly random: () => number;
 
   constructor(api: ExtensionApi, helper: Helper, state: State, clock: Clock, random: () => number) {
@@ -103,6 +97,7 @@ export class Messenger {
     this.helper = helper;
     this.state = state;
     this.clock = clock;
+    this.tab = new TabRoute(helper, api, clock);
     this.random = random;
   }
 
@@ -166,20 +161,28 @@ export class Messenger {
     this.api.status?.(line);
   }
 
-  /** Probes the page, then reads the list; concurrent callers share one read. */
-  refresh(): Promise<void> {
-    if (this.running === null) {
-      this.running = this.readAll().finally(() => {
-        this.running = null;
+  /**
+   * Fetches the page for the probe and tokens, then reads the list; concurrent callers share one
+   * read. With `rail` the encrypted chats are read from the rail in the Messenger tab too: the one
+   * way a refresh touches the tab, asked for by a tool call and never by the background.
+   */
+  refresh(rail = false): Promise<void> {
+    if (this.running !== null && (!rail || this.runningRail)) return this.running;
+    const before = this.running ?? Promise.resolve();
+    this.runningRail = rail;
+    const run: Promise<void> = before
+      .then(() => this.readAll(rail))
+      .finally(() => {
+        if (this.running === run) this.running = null;
       });
-    }
-    return this.running;
+    this.running = run;
+    return run;
   }
 
-  private async readAll(): Promise<void> {
+  private async readAll(rail: boolean): Promise<void> {
     this.lastTry = this.now();
     try {
-      await this.readInbox();
+      await this.readInbox(rail);
     } catch (caught) {
       this.fail("other", caught instanceof Error ? caught.message : String(caught));
     }
@@ -194,105 +197,132 @@ export class Messenger {
     this.api.log("read_failed", { kind, message: message.slice(0, 200) });
   }
 
-  private async readInbox(): Promise<void> {
-    let probe = await this.call(probeCode(), parseProbe, { retry: "safe" });
-    if (probe.ok && probe.value.state === "pin-needed") probe = await this.reprobe(probe.value);
-    if (!probe.ok) return this.fail(probe.kind, probe.message);
-    this.access = probe.value.state;
-    this.tabPath = probe.value.evidence.url;
-    this.api.log("probe", { state: probe.value.state, ...probe.value.evidence });
-    if (probe.value.state === "signed-out" || probe.value.state === "checkpoint") {
+  private async readInbox(rail: boolean): Promise<void> {
+    const site = await this.readSite();
+    if (!site.ok) return this.fail(site.kind, site.message);
+    if (site.value.state !== "signed-in") {
       // Asking again soon would only look like what Facebook doubts.
-      this.creds = null;
       this.failures = 0;
       this.backedOff = true;
       return;
     }
-    const rows = await this.readList();
+    const rows = await this.readList(rail);
     if (!rows.ok) return this.fail(rows.kind, rows.message);
     this.state.threads = rows.value.rows.map((row) =>
       this.state.e2ee.includes(row.id) ? { ...row, e2ee: true } : row,
     );
+    this.state.e2ee = [
+      ...new Set([...this.state.e2ee, ...rows.value.rows.filter((r) => r.e2ee).map((r) => r.id)]),
+    ];
     this.state.source = rows.value.source;
     this.state.readAt = this.now();
     this.failures = 0;
     // A PIN prompt leaves the API working; it still slows the background down.
-    this.backedOff = probe.value.state === "pin-needed";
+    this.backedOff = this.access === "pin-needed";
     this.lastError = "";
     await saveState(this.api.folder, this.state);
   }
 
-  /** The list: through the API, the encrypted chats from the rail (`readList` in `list.ts`). */
-  private async readList(): Promise<Read<Listed>> {
+  /**
+   * The probe and the tokens: one GET of the Messenger page with the browser's cookies, no tab. A
+   * page state (signed out, checkpoint) is an answer, not a failure; a fetch that fails or a page
+   * with no tokens is a failure and nothing else is tried in its place.
+   */
+  private async readSite(): Promise<Read<SiteRead>> {
+    const sent = await this.helper.fetch(siteRequest(), { retry: "safe", cookies: [USER_COOKIE] });
+    if (!sent.ok) return sent;
+    const parsed = parseSite(sent.value);
+    if (!parsed.ok) return { ok: false, kind: "other", message: parsed.message };
+    const read = parsed.value;
+    this.api.log("probe", { state: read.state, via: "fetch", status: sent.value.status });
+    if (read.state === "signed-in") {
+      this.creds = read.creds;
+      // A PIN prompt in the tab is not visible to a fetch: it stays until the tab is looked at.
+      if (this.access !== "pin-needed") this.access = "signed-in";
+    } else {
+      this.creds = null;
+      this.access = read.state;
+    }
+    this.showStatus();
+    return { ok: true, value: read };
+  }
+
+  /** The encrypted chats seen on an earlier read of the rail, as the last list had them. */
+  private knownEncrypted(): ThreadRow[] {
+    return this.state.threads.filter((row) => row.e2ee || this.state.e2ee.includes(row.id));
+  }
+
+  /**
+   * The list: through the API, the encrypted chats from the rail when `rail` asks for it (this is
+   * where a tab opens), else the ones already known (`readList` in `list.ts`).
+   */
+  private async readList(rail: boolean): Promise<Read<Listed>> {
+    let railBlocked = "";
+    if (rail) railBlocked = await this.railBlockedBy();
     return await readList({
       api: async () => {
         const read = await this.web(threadList(LIST_LIMIT));
         if (read.ok) Object.assign(this.people, read.value.people);
         return read.ok ? { ok: true, value: read.value.rows } : read;
       },
-      rail: () =>
-        this.call(threadsCode(LIST_LIMIT), (v) => parseThreads(v, "inbox"), {
-          waitFor: SELECTORS.threadLink,
-          retry: "safe",
-        }),
-      signedIn: this.access === "signed-in",
+      rail: rail && railBlocked === "" ? () => this.tab.rail(LIST_LIMIT) : null,
+      railBlocked,
+      known: this.knownEncrypted(),
       log: (event, fields) => this.api.log(event, fields),
     });
   }
 
+  /** Why the rail cannot be read now, after looking at the tab; "" when it can. */
+  private async railBlockedBy(): Promise<string> {
+    const page = await this.probeTab();
+    if (!page.ok) return `the Messenger tab could not be checked (${page.message})`;
+    if (page.value.state === "pin-needed") {
+      return "the Messenger tab shows a PIN prompt, so its rail was not read";
+    }
+    if (page.value.state !== "signed-in") {
+      return `the Messenger tab shows ${page.value.state}, so its rail was not read`;
+    }
+    return "";
+  }
+
   /**
-   * A PIN prompt may be a tab opened before the unlock, which only a reload shows as unlocked: the
-   * tab is reloaded once (the Helper runs the code again on the page that arrives) and looked at
-   * again. Part of the same probe; not before ten minutes have passed since the last reload.
+   * The page state as the Messenger tab shows it: the PIN check, which only the tab can make. A
+   * PIN prompt may be a tab opened before the unlock, which a reload shows as unlocked (`reprobe`).
+   * Part of the tab route only: nothing in the background or on the API route calls this.
    */
-  private async reprobe(seen: Probe): Promise<Read<Probe>> {
-    const first: Read<Probe> = { ok: true, value: seen };
-    if (this.now() - this.lastReload < RELOAD_MS) return first;
-    this.lastReload = this.now();
-    const again = await this.call(reprobeCode(), parseProbe, {
-      retry: "safe",
-      reloadWaitFor: SELECTORS.main,
-    });
-    if (again.ok) return again;
-    // A reload that did not come back leaves the first sight standing.
-    this.api.log("reprobe_failed", { kind: again.kind, message: again.message.slice(0, 200) });
-    return first;
+  private async probeTab(): Promise<Read<Probe>> {
+    const probe = await this.tab.probe();
+    if (!probe.ok) return probe;
+    this.access = probe.value.state;
+    if (probe.value.state === "signed-out" || probe.value.state === "checkpoint") this.creds = null;
+    this.api.log("probe", { state: probe.value.state, via: "tab", ...probe.value.evidence });
+    this.showStatus();
+    return probe;
   }
 
-  private async call<T>(
-    code: string,
-    parse: (value: unknown) => T | null,
-    options: RunOptions,
-    via: Calls = this.helper,
-  ): Promise<Read<T>> {
-    const out = await via.run(code, options);
-    if (!out.ok) return out;
-    const value = parse(out.value);
-    if (value !== null) return { ok: true, value };
-    return {
-      ok: false,
-      kind: "other",
-      message: `Messenger's page gave an answer this plugin cannot read (page code ${PAGE_VERSION}).`,
-    };
+  /** Before a read or send in the tab: looks at it, and throws when the page is in the way. */
+  async checkPage(): Promise<void> {
+    const page = await this.probeTab();
+    if (!page.ok) {
+      throw new Error(`The Messenger tab could not be checked: ${page.message}`);
+    }
+    this.mustBeReady(true);
   }
 
-  /** The page's tokens and doc ids, read once and kept until Facebook stops taking them. */
+  /** The page's tokens, fetched once and kept until Facebook stops taking them. */
   private async ensureCreds(): Promise<Read<Creds>> {
     if (this.creds !== null) return { ok: true, value: this.creds };
-    const read = await this.call(tokensCode(), parseTokens, { retry: "safe" });
-    if (!read.ok) return read;
-    this.creds = read.value;
-    // `docIds`: the query names the page itself had a doc id for (live: none). `using`: what is sent.
-    this.api.log("tokens", {
-      docIds: Object.keys(read.value.docIds).join(","),
-      using: docIdsInUse(read.value.docIds),
-    });
-    return read;
+    const site = await this.readSite();
+    if (!site.ok) return site;
+    if (site.value.state !== "signed-in") {
+      return { ok: false, kind: "refused", message: whyNot(this.problem() ?? PROBLEM_FALLBACK) };
+    }
+    return { ok: true, value: site.value.creds };
   }
 
   /**
    * One request to Facebook's API. A read whose answer cannot be read is asked once more with fresh
-   * tokens and doc ids (a stale doc id reads that way); a send is never asked twice.
+   * tokens (a stale token reads that way); a send is never asked twice.
    */
   private async web<T>(recipe: Recipe<T>): Promise<Read<T>> {
     const first = await this.webOnce(recipe);
@@ -332,13 +362,14 @@ export class Messenger {
   }
 
   /**
-   * When the problem is a page state the reader may have cleared in the browser, probes the page
+   * When the problem is a page state the reader may have cleared in the browser, fetches the page
    * again (sharing a read already running), at most once a minute. A Helper problem does nothing:
    * there is no browser to ask. Before anything was tried, it reads at once; a state still
-   * "unknown" after a try (a probe that failed) is asked again at most once a minute too.
+   * "unknown" after a try (a fetch that failed) is asked again at most once a minute too. A PIN
+   * prompt is not asked about here: only a look at the tab sees it (`checkPage`).
    */
   async recheck(): Promise<void> {
-    if (!this.ready() || this.access === "signed-in") return;
+    if (!this.ready() || this.access === "signed-in" || this.access === "pin-needed") return;
     // Nothing tried yet reads at once; after that, at most once a minute.
     if (this.running === null && this.lastTry > 0 && this.now() - this.lastTry < RECHECK_MS) return;
     await this.refresh().catch(() => undefined);
@@ -348,7 +379,7 @@ export class Messenger {
   mustBeReady(page: boolean): void {
     const problem = this.problem();
     if (problem === null || (problem.key === "pin" && !page)) return;
-    const tab = problem.key === "pin" && this.tabPath !== "" ? ` (tab: ${this.tabPath})` : "";
+    const tab = problem.key === "pin" && this.tab.path !== "" ? ` (tab: ${this.tab.path})` : "";
     throw new Error(`${whyNot(problem)}${tab}`);
   }
 
@@ -358,11 +389,18 @@ export class Messenger {
     this.mustBeReady(page);
   }
 
-  /** The conversations for a tool: the last read when under two minutes old, else a read. */
-  async list(): Promise<ThreadRow[]> {
+  /**
+   * The conversations for a tool: the last read when under two minutes old, else a read. With
+   * `rail` the encrypted chats are read from the rail in the Messenger tab (the tab opens only
+   * for this); a last read that already did that is reused.
+   */
+  async list(options: { rail?: boolean } = {}): Promise<ThreadRow[]> {
     await this.ensureReady(false);
-    const fresh = this.state.readAt > 0 && this.now() - this.state.readAt < CACHE_MS;
-    if (!fresh) await this.refresh();
+    const rail = options.rail === true;
+    const via = this.state.source?.via;
+    const railSeen = via === "api+page" || via === "page";
+    const young = this.state.readAt > 0 && this.now() - this.state.readAt < CACHE_MS;
+    if (!(young && (!rail || railSeen))) await this.refresh(rail);
     this.mustBeReady(false);
     const stale = this.now() - this.state.readAt >= CACHE_MS;
     if (this.state.readAt === 0 || (stale && this.lastError !== ""))
@@ -411,15 +449,17 @@ export class Messenger {
       };
     }
     if (viaApi.kind === "refused") throw new Error(viaApi.message);
+    // The tab is for encrypted chats only: a failed API read is reported, never taken to the tab.
     this.api.log("thread_api_failed", { message: viaApi.message.slice(0, 200) });
-    const read = await this.readInPage(id, max);
-    return { read, via: "page", note: `Facebook's internal API failed (${viaApi.message})` };
+    throw new Error(
+      `The conversation could not be read: Facebook's internal API failed (${viaApi.message}). No Messenger tab was opened, since this chat is not known to be end-to-end encrypted.`,
+    );
   }
 
   /** The thread's page, read in the one tab: the last `max` messages, pictures inside. */
   private async readInPage(id: string, max: number): Promise<ThreadRead> {
-    this.mustBeReady(true);
-    const read = await this.call(threadCode(max, id, this.isE2ee(id)), parseThread, {
+    await this.checkPage();
+    const read = await this.tab.call(threadCode(max, id, this.isE2ee(id)), parseThread, {
       reloadWaitFor: SELECTORS.messageArea,
       retry: "safe",
       timeoutMs: 120_000,
@@ -431,32 +471,35 @@ export class Messenger {
 
   /**
    * Which road a send to `id` takes. A conversation not known to be encrypted is asked about once
-   * (`threadHistory`, one message): no thread there means encrypted. When the API cannot tell, the
-   * page is used, which works for either kind. An id this plugin has never seen is refused.
+   * (`threadHistory`, one message): no thread there means encrypted. An id this plugin has not
+   * listed is looked for in the rail (in the tab) only when the API has no thread for it either.
+   * When the API cannot tell, nothing is sent: the tab is for encrypted chats, not a guess.
    */
   async routeOf(id: string): Promise<SendRoute> {
     const encrypted: SendRoute = { route: "page", why: "it is end-to-end encrypted" };
     if (this.isE2ee(id)) return encrypted;
-    if (this.row(id) === undefined) {
+    const known = this.row(id) !== undefined;
+    if (known && this.plain.has(id)) return { route: "api", why: "" };
+    const asked = await this.web(threadHistory(id, 1, this.people));
+    if (!asked.ok) {
+      if (asked.kind === "refused") throw new Error(`Not sent: ${asked.message}`);
       throw new Error(
-        `Not sent: ${id} is not a conversation from messenger_threads. List the conversations first and use an id from there.`,
+        `Not sent: Facebook's internal API could not say whether the conversation is end-to-end encrypted (${asked.message}). No Messenger tab was opened.`,
       );
     }
-    if (this.plain.has(id)) return { route: "api", why: "" };
-    const asked = await this.web(threadHistory(id, 1, this.people));
-    if (asked.ok && asked.value !== "missing") {
+    if (asked.value !== "missing") {
+      if (!known) throw new Error(notListed(id));
       this.plain.add(id);
       return { route: "api", why: "" };
     }
-    if (asked.ok) {
+    if (known) {
       await this.markE2ee(id);
-      return encrypted;
+    } else {
+      // Not in the API's list or store: an encrypted chat the plugin has not seen. Only the rail knows.
+      await this.list({ rail: true });
+      if (!this.isE2ee(id)) throw new Error(notListed(id));
     }
-    if (asked.kind === "refused") throw new Error(`Not sent: ${asked.message}`);
-    return {
-      route: "page",
-      why: `Facebook's internal API could not say whether it is end-to-end encrypted (${asked.message})`,
-    };
+    return encrypted;
   }
 
   /**
@@ -482,7 +525,7 @@ export class Messenger {
     return await this.helper.sequence(async (calls) => {
       const tab = await calls.ensureTab({ active: true });
       if (!tab.ok) return { filled: false, sent: false, reason: tab.message };
-      const done = await this.call(
+      const done = await this.tab.call(
         sendCode(text, id, this.isE2ee(id)),
         parseSend,
         { reloadWaitFor: SELECTORS.composer, retry: "never" },

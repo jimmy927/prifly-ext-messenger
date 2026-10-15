@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { LIST } from "./fake-graph";
+import { STATUS_MS } from "../messenger";
+import { SITE_URL } from "../site";
 import { type Harness, start } from "./harness";
 
 let h: Harness | undefined;
@@ -27,23 +28,24 @@ test("activate registers exactly the three tools, with strict schemas", async ()
   expect(tools[2]?.inputSchema).toMatchObject({ required: ["id", "text"] });
 });
 
-test("messenger_threads reads the list through Facebook's API, the encrypted chats from the rail", async () => {
+test("messenger_threads reads the list through Facebook's API alone, and says no tab was opened", async () => {
   h = await start();
   const out = await h.api.callTool("messenger_threads", {});
   expect(out).toStartWith(
-    "4 conversations, newest first (id | name | state | last message):\nRoute: Facebook's internal API; 1 conversation not in that API (end-to-end encrypted chats) came from the left rail of the reader's Messenger tab.\n",
-  );
-  // Ada's chat is end-to-end encrypted: not in the API's list, only in the rail.
-  expect(out).toContain(
-    "- 1001 | Ada Lovelace | UNREAD, direct, end-to-end encrypted | Can you look at the booking page? · 14:02",
+    "3 conversations, newest first (id | name | state | last message):\nRoute: Facebook's internal API, no Messenger tab opened. End-to-end encrypted chats are not in that API: none are known yet. Ask with include_encrypted: true to read the rail in the Messenger tab.\n",
   );
   expect(out).toContain(
     "- 1002 | Weekend crew | read, group | see you at 5 · 2025-10-10T12:40:00.000Z",
   );
-  // In the rail's order, then the API's older rows.
-  expect(out.indexOf("1001")).toBeLessThan(out.indexOf("1003"));
-  expect(out.indexOf("1003")).toBeLessThan(out.indexOf("1005"));
-  const [list] = h.helper.fetches("MessengerGraphQLThreadlistFetcher");
+  expect(out).not.toContain("Ada Lovelace");
+  // The page was fetched with the browser's cookies for the tokens, then the list.
+  const [page, list] = h.helper.fetches();
+  expect(page?.request).toMatchObject({ url: "https://www.facebook.com/messages/", method: "GET" });
+  expect(page?.options).toMatchObject({
+    site: "facebook.com:api",
+    retry: "safe",
+    cookies: ["c_user"],
+  });
   expect(list?.request).toMatchObject({
     url: "https://www.facebook.com/api/graphql/",
     method: "POST",
@@ -52,45 +54,55 @@ test("messenger_threads reads the list through Facebook's API, the encrypted cha
   expect(list?.form.get("fb_dtsg")).toBe("dtsg-token");
   expect(list?.form.get("lsd")).toBe("lsd-token");
   expect(list?.form.get("av")).toBe("9000");
-  // The page has no doc id of its own (as live): the one the server took on 2026-10-14 is sent.
   expect(list?.form.get("doc_id")).toBe("3426149104143726");
   expect(list?.form.get("fb_api_req_friendly_name")).toBe("MessengerGraphQLThreadlistFetcher");
   expect(list?.options).toMatchObject({ site: "facebook.com:api", retry: "safe" });
-  expect(h.helper.runs().map((r) => r.kind)).toEqual(["probe", "tokens", "threads"]);
-  expect(h.api.logs.filter((l) => l.event === "tokens").map((l) => l.fields)).toEqual([
-    {
-      docIds: "",
-      using:
-        "MessengerGraphQLThreadlistFetcher=3426149104143726 (built in), MessengerGraphQLThreadFetcher=1498317363570230 (built in)",
-    },
+  expect(h.helper.runs()).toEqual([]);
+  expect(h.helper.tabs()).toEqual([]);
+  expect(h.api.logs.filter((l) => l.event === "probe").map((l) => l.fields)).toEqual([
+    { state: "signed-in", via: "fetch", status: 200 },
   ]);
 });
 
-test("a doc id the page itself has for a query is sent instead of the built-in one", async () => {
+test("messenger_threads with include_encrypted reads the rail in the tab, encrypted chats marked", async () => {
   h = await start();
-  h.helper.answer("tokens", {
-    version: "2026-10-b",
-    fb_dtsg: "dtsg-token",
-    lsd: "lsd-token",
-    userId: "9000",
-    docIds: { MessengerGraphQLThreadlistFetcher: "1111111111" },
-  });
-  // A list the API cannot read asks again with fresh tokens.
-  h.helper.answerFetch("MessengerGraphQLThreadlistFetcher", (form) => ({
-    body: form.get("doc_id") === "1111111111" ? JSON.stringify(LIST) : "{}",
-  }));
-  await h.clock.advance(2 * MIN + 1, h.settle);
-  await h.api.callTool("messenger_threads", {});
-  expect(h.helper.fetches().map((f) => f.form.get("doc_id"))).toEqual([
-    "3426149104143726",
-    "3426149104143726",
-    "1111111111",
-  ]);
+  const out = await h.api.callTool("messenger_threads", { include_encrypted: true });
+  expect(out).toStartWith(
+    "4 conversations, newest first (id | name | state | last message):\nRoute: Facebook's internal API; 1 conversation not in that API (end-to-end encrypted chats) came from the left rail of the reader's Messenger tab.\n",
+  );
+  // Ada's chat is end-to-end encrypted: not in the API's list, only in the rail.
+  expect(out).toContain(
+    "- 1001 | Ada Lovelace | UNREAD, direct, end-to-end encrypted | Can you look at the booking page? · 14:02",
+  );
+  // In the rail's order, then the API's older rows.
+  expect(out.indexOf("1001")).toBeLessThan(out.indexOf("1003"));
+  expect(out.indexOf("1003")).toBeLessThan(out.indexOf("1005"));
+  expect(h.helper.runs().map((r) => r.kind)).toEqual(["probe", "threads"]);
+  expect(h.messenger.state.e2ee).toEqual(["1001"]);
+  // A repeat inside two minutes is answered from that read.
+  await h.api.callTool("messenger_threads", { include_encrypted: true });
+  expect(h.helper.runs("threads")).toHaveLength(1);
+});
+
+test("a background refresh after a rail read keeps the encrypted chats it knows, with no tab", async () => {
+  h = await start();
+  await h.api.callTool("messenger_threads", { include_encrypted: true });
+  const runs = h.helper.runs().length;
+  await h.clock.advance(STATUS_MS, h.settle);
+  expect(h.helper.runs()).toHaveLength(runs);
+  const out = await h.api.callTool("messenger_threads", {});
+  expect(out).toContain(
+    "Route: Facebook's internal API, no Messenger tab opened. End-to-end encrypted chats are not in that API: 1 already known from an earlier read of the rail is listed.",
+  );
+  expect(out).toContain("- 1001 | Ada Lovelace | UNREAD, direct, end-to-end encrypted |");
 });
 
 test("unreadOnly and limit narrow the list; bad arguments are refused", async () => {
   h = await start();
-  const unread = await h.api.callTool("messenger_threads", { unreadOnly: true });
+  const unread = await h.api.callTool("messenger_threads", {
+    unreadOnly: true,
+    include_encrypted: true,
+  });
   expect(unread).toContain("1001");
   expect(unread).not.toContain("1002");
   const one = await h.api.callTool("messenger_threads", { limit: 1 });
@@ -102,27 +114,29 @@ test("unreadOnly and limit narrow the list; bad arguments are refused", async ()
 
 test("a list under two minutes old answers at once; an older one is read again", async () => {
   h = await start();
-  expect(h.helper.fetches()).toHaveLength(1);
+  const lists = () => h?.helper.fetches("MessengerGraphQLThreadlistFetcher") ?? [];
+  expect(lists()).toHaveLength(1);
   await h.api.callTool("messenger_threads", {});
-  expect(h.helper.fetches()).toHaveLength(1);
+  expect(lists()).toHaveLength(1);
   await h.clock.advance(2 * MIN + 1, h.settle);
   await h.api.callTool("messenger_threads", {});
-  expect(h.helper.fetches()).toHaveLength(2);
-  // The tokens are read once and kept.
-  expect(h.helper.runs("tokens")).toHaveLength(1);
+  expect(lists()).toHaveLength(2);
+  // Each read fetches the page again with the list: the tokens are always fresh.
+  expect(h.helper.fetches(SITE_URL)).toHaveLength(2);
+  expect(h.helper.runs()).toEqual([]);
 });
 
-test("when the API cannot be read the list comes from the page's rail, encrypted chats marked", async () => {
+test("when the API cannot be read and the rail was asked for, the list comes from the rail", async () => {
   h = await start();
   h.helper.answerFetch("MessengerGraphQLThreadlistFetcher", { status: 500, body: "oops" });
   await h.clock.advance(2 * MIN + 1, h.settle);
-  const out = await h.api.callTool("messenger_threads", {});
+  const out = await h.api.callTool("messenger_threads", { include_encrypted: true });
   expect(out).toContain(
     "Route: the left rail of the reader's Messenger tab, because Facebook's internal API failed (Facebook answered 500 to MessengerGraphQLThreadlistFetcher).",
   );
   expect(out).toContain("- 1001 | Ada Lovelace | UNREAD, direct, end-to-end encrypted |");
   expect(out).toContain("3 conversations");
-  expect(h.helper.runs("threads")).toHaveLength(2);
+  expect(h.helper.runs("threads")).toHaveLength(1);
 });
 
 test("a tool says what is missing when Messenger cannot be reached", async () => {
@@ -135,7 +149,9 @@ test("a tool says what is missing when Messenger cannot be reached", async () =>
   await h.cleanup();
   h = await start({ pages: ["signed-out"] });
   await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Sign in to Facebook");
-  expect(h.helper.fetches()).toEqual([]);
+  // Only the page was fetched: no list, no tab.
+  expect(h.helper.fetches().map((f) => f.name)).toEqual([SITE_URL]);
+  expect(h.helper.runs()).toEqual([]);
 });
 
 test("an unencrypted conversation is read through the API and said to be not encrypted", async () => {
@@ -175,17 +191,17 @@ test("an end-to-end encrypted conversation is read in the page, and the answer s
   );
   expect(h.helper.fetches("MessengerGraphQLThreadFetcher")).toHaveLength(1);
   expect(h.helper.runs("thread")).toHaveLength(2);
-  expect(await h.api.callTool("messenger_threads", {})).toContain("end-to-end encrypted");
+  expect(h.messenger.state.e2ee).toEqual(["1001"]);
 });
 
-test("a thread the API fails to read is read in the tab, and the answer says why", async () => {
+test("a thread the API fails to read is reported, and no tab is opened in its place", async () => {
   h = await start();
-  h.helper.answer("thread", { ...e2eeThread(), e2ee: false, name: "Weekend crew" });
   h.helper.answerFetch("MessengerGraphQLThreadFetcher", { status: 500, body: "oops" });
-  const out = await h.api.callTool("messenger_thread", { id: "1002" });
-  expect(out).toContain(
-    "\nRoute: the reader's Messenger tab, because Facebook's internal API failed (Facebook answered 500 to MessengerGraphQLThreadFetcher).\n",
+  await expect(h.api.callTool("messenger_thread", { id: "1002" })).rejects.toThrow(
+    "Facebook's internal API failed (Facebook answered 500 to MessengerGraphQLThreadFetcher). No Messenger tab was opened",
   );
+  expect(h.helper.runs()).toEqual([]);
+  expect(h.helper.tabs()).toEqual([]);
 });
 
 function e2eeThread() {
@@ -276,6 +292,7 @@ test("a cancelled card sends nothing, by either road", async () => {
   expect(await h.api.callTool("messenger_send", { id: "1001", text: "On my way" })).toBe(
     "Not done: you cancelled. Nothing was sent.",
   );
+  expect(h.helper.runs("probe")).toHaveLength(1);
   expect(h.api.confirms).toHaveLength(2);
   expect(h.helper.fetches("messaging.send")).toEqual([]);
   expect(h.helper.runs("send")).toEqual([]);
@@ -301,7 +318,7 @@ test("on a prifly that drops content, the card still shows the exact text", asyn
 
 test("an encrypted send is typed and submitted in the page, never through the API", async () => {
   h = await start();
-  h.messenger.state.e2ee = ["1001"];
+  await h.api.callTool("messenger_threads", { include_encrypted: true });
   const out = await h.api.callTool("messenger_send", { id: "1001", text: "On my way" });
   const route =
     "Route: typed and sent in the reader's Messenger tab, because it is end-to-end encrypted.";
@@ -315,12 +332,12 @@ test("an encrypted send is typed and submitted in the page, never through the AP
   expect(run?.code).toContain('"text":"On my way"');
   expect(run?.code).toContain("https://www.facebook.com/messages/e2ee/t/1001");
   expect(h.helper.fetches("messaging.send")).toEqual([]);
+  // The tab is brought to the front for the send.
+  expect(h.helper.tabs().at(-1)?.active).toBe(true);
 });
 
-test("an encrypted chat never read before is found out before the card, and sent in the page", async () => {
+test("an encrypted chat not yet listed is found in the rail before the card, and sent in the page", async () => {
   h = await start();
-  // A row nothing yet says is encrypted (a rail link that did not show it, say).
-  h.messenger.state.threads = h.messenger.state.threads.map((r) => ({ ...r, e2ee: false }));
   expect(h.messenger.isE2ee("1001")).toBe(false);
   await h.api.callTool("messenger_send", { id: "1001", text: "Hi" });
   const asked = h.helper.fetches("MessengerGraphQLThreadFetcher");
@@ -328,19 +345,25 @@ test("an encrypted chat never read before is found out before the card, and sent
     id: "1001",
     message_limit: 1,
   });
+  // The API has no thread for it, so the rail is read (in the tab) to find it.
+  expect(h.helper.runs("threads")).toHaveLength(1);
+  expect(h.api.confirms[0]?.spec.summary).toBe(
+    "Send this message to Ada Lovelace on Messenger through the Messenger tab.",
+  );
   expect(h.api.confirms[0]?.spec.details).toContain("because it is end-to-end encrypted.");
   expect(h.helper.runs("send")).toHaveLength(1);
   expect(h.helper.fetches("messaging.send")).toEqual([]);
 });
 
-test("when the API cannot tell whether a chat is encrypted, the send goes through the page", async () => {
+test("when the API cannot tell whether a chat is encrypted, nothing is sent and no tab opens", async () => {
   h = await start();
   h.helper.answerFetch("MessengerGraphQLThreadFetcher", { status: 500, body: "oops" });
-  const out = await h.api.callTool("messenger_send", { id: "1003", text: "Hi" });
-  expect(out).toContain(
-    "\nRoute: typed and sent in the reader's Messenger tab, because Facebook's internal API could not say whether it is end-to-end encrypted (Facebook answered 500 to MessengerGraphQLThreadFetcher).\n",
+  await expect(h.api.callTool("messenger_send", { id: "1003", text: "Hi" })).rejects.toThrow(
+    "Not sent: Facebook's internal API could not say whether the conversation is end-to-end encrypted (Facebook answered 500 to MessengerGraphQLThreadFetcher). No Messenger tab was opened.",
   );
-  expect(h.helper.runs("send")).toHaveLength(1);
+  expect(h.api.confirms).toEqual([]);
+  expect(h.helper.runs()).toEqual([]);
+  expect(h.helper.tabs()).toEqual([]);
   expect(h.helper.fetches("messaging.send")).toEqual([]);
 });
 
@@ -370,7 +393,7 @@ test("a send whose answer cannot be read, or that timed out, is 'not known', nev
 test("a page send whose run timed out is 'not known'", async () => {
   h = await start();
   h.messenger.state.e2ee = ["1001"];
-  h.helper.failNext("timeout");
+  h.helper.failNext("timeout", "send");
   await expect(h.api.callTool("messenger_send", { id: "1001", text: "x" })).rejects.toThrow(
     "It is not known whether the message went out. Read the conversation before sending again. (timeout)\nRoute: typed and sent in the reader's Messenger tab, because it is end-to-end encrypted.",
   );

@@ -8,9 +8,13 @@
   "helper": {
     "sites": [
       "https://www.facebook.com/messages/*",
+      "https://www.facebook.com/login/*",
+      "https://www.facebook.com/login.php*",
+      "https://www.facebook.com/checkpoint/*",
+      "https://www.facebook.com/two_step_verification/*",
       "https://www.facebook.com/api/graphql/*",
       "https://www.facebook.com/messaging/send/*"
     ],
-    "why": "Lists and reads your chats in your own signed-in Facebook, and sends a message after you confirm it on a card. End-to-end encrypted chats are read and sent in your Messenger tab."
+    "why": "Lists and reads your chats in your own signed-in Facebook, and sends a message after you confirm it on a card. Requests go with your browser's cookies and open no tab; the login and checkpoint pages are listed only so a signed-out answer can be recognised. A Messenger tab is opened only to read or send an end-to-end encrypted chat, or when you ask for the encrypted chats in the list."
   }
 }

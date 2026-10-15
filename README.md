@@ -9,16 +9,23 @@ OAuth, no public API, no second login.
 
 ## What it does
 
-- **Reads run at once.** The list of conversations and unencrypted conversations come from Facebook's
-  own internal API (the one facebook.com's web client uses), sent with your browser's cookies.
-- **End-to-end encrypted chats** exist only inside the page: they are not in the API's list, so they
-  are listed from the left rail of your Messenger tab, and read there one per call, paced. The tool
-  says when a chat is end-to-end encrypted.
+- **Reads run at once, with no browser tab.** The sign-in check, the tokens, the list of conversations
+  and unencrypted conversations all come from plain requests to facebook.com sent with your browser's
+  cookies: the Messenger page itself, fetched, for the tokens and the sign-in state, then Facebook's own
+  internal API (the one facebook.com's web client uses). prifly can run for days and no Messenger tab
+  opens.
+- **End-to-end encrypted chats** exist only inside the page: they are not in the API's list. Reading
+  or sending in one opens your Messenger tab (one read or send per call, paced), and so does
+  `messenger_threads` with `include_encrypted: true`, which lists them from the tab's left rail. Without
+  that option the list holds the API's conversations and the encrypted chats already known from an
+  earlier read of the rail. The tool says when a chat is end-to-end encrypted. The Messenger PIN prompt
+  is checked only on this tab route.
 - **Every answer says its route** (a `Route:` line): Facebook's internal API, or your Messenger tab
   and why the tab was used.
 - **Sending** always shows you a confirm card first, with the recipient and the exact text. Cancel and
   nothing is sent. Confirm and it goes out: through the internal API for an unencrypted chat, typed
-  and submitted in your Messenger tab for an encrypted one. The session is told what was sent.
+  and submitted in your Messenger tab (brought to the front) for an encrypted one. The session is told
+  what was sent.
 - **One status line** in Settings → Extensions: "Connected through Chrome 154 · 12 conversations", or
   what is in the way ("Enter your Messenger PIN in the Helper's tab"). It is refreshed in the
   background at most every 15 minutes.
@@ -35,12 +42,14 @@ The plugin never answers a checkpoint or a PIN prompt: it tells you, and you dea
 ## Footprint
 
 Two Helper lanes: the page code in the one reused background tab (4 s apart, 50 % jitter, 60 an
-hour) and the API requests (2 s apart, 120 an hour). A list read under two minutes old is reused; when
+hour; used only for encrypted chats) and the requests to facebook.com (2 s apart, 120 an hour). A list read under two minutes old is reused; when
 an older list cannot be read again, the tool says so instead of answering from the old one. A send
 whose answer is unclear (lost, timed out, unreadable) is reported as "not known whether the message
 went out", never as a failure, so it is not sent twice. In
-the background only the probe and the list are read, every 15 minutes at the most, and 30 minutes after
-a PIN prompt, a checkpoint, a signed-out page or two failures in a row. Meta's terms forbid automated
+the background only the fetched Messenger page (the probe) and the API's list are read, every 15 minutes
+at the most, and 30 minutes after a PIN prompt, a checkpoint, a signed-out page or two failures in a row;
+the background never touches a tab. A request that fails is reported in the tool's answer; no tab is
+opened in its place. Meta's terms forbid automated
 access; the risk of using this on your own account is yours.
 
 ## Files
@@ -50,14 +59,16 @@ access; the risk of using this on your own account is yours.
 | `prifly-extension.json` | The manifest: the Helper's sites and why |
 | `index.ts` | What prifly imports: `activate` |
 | `tools.ts` | The three MCP tools; the confirm card of a send |
-| `messenger.ts` | The core: which road a read or send takes, the probe, the cache, the background refresh |
+| `messenger.ts` | The core: which road a read or send takes, the cache, the background refresh |
 | `list.ts` | The list from the API and the rail together, and the `Route:` line of a list answer |
 | `clock.ts` | The real clock (the tests use a fake one) |
 | `web.ts`, `graph.ts` | Facebook's internal API: the requests, and reading their answers |
-| `page.ts`, `page-fns.ts`, `page-tokens.ts` | The code that runs in the tab, as ordinary typed functions sent with `fn.toString()` |
+| `site.ts` | The sign-in probe and the tokens, read from a fetched facebook.com/messages/ page |
+| `tab.ts` | The tab route: page code run in the tab, the PIN check and the rail |
+| `page.ts`, `page-fns.ts` | The code that runs in the tab, as ordinary typed functions sent with `fn.toString()` |
 | `selectors.ts` | Every role, aria label, path and English / Swedish word the page code looks for |
 | `results.ts` | Tolerant parsers of what the page code returns |
-| `helper.ts` | The only module touching `api.helper`: status, the one tab, `run`, `fetch`, the pace |
+| `helper.ts` | The only module touching `api.helper`: status, the one tab, `run`, `fetch` (with cookies), the pace |
 | `state.ts`, `status.ts`, `problem.ts` | `state.json`; the status line; what is in the way |
 | `prompt.md` | The session instructions added to every session's system prompt |
 | `docs/page-notes.md` | What is assumed about Facebook's API and page, what is unverified, and how to check it |

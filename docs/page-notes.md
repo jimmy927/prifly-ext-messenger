@@ -4,16 +4,24 @@ Page version `2026-10-b` (`PAGE_VERSION` in `page.ts`).
 
 The plugin has two roads, both through the prifly Helper in the reader's own browser:
 
-- **Facebook's internal API** (`web.ts`, read by `graph.ts`): the list of unencrypted conversations,
-  reading them, and sending to them. `api.helper.fetch` with the browser's cookies, in its own lane
-  (`facebook.com:api`, 2 s apart, 120 an hour).
-- **The page** (`page.ts`, `page-fns.ts`, `page-tokens.ts`): the probe, the tokens the API needs,
-  the end-to-end encrypted chats (listed from the left rail, read and sent in the tab), and the whole
-  list from the rail when the API fails. One tab, one command at a time (`facebook.com`, 4 s apart,
-  60 an hour).
+- **Facebook's internal API and the Messenger page, fetched** (`web.ts`, `site.ts`, read by
+  `graph.ts`): the sign-in probe and the tokens (one GET of `https://www.facebook.com/messages/`),
+  the list of unencrypted conversations, reading them, and sending to them. `api.helper.fetch` with
+  the browser's cookies, in its own lane (`facebook.com:api`, 2 s apart, 120 an hour). No tab.
+- **The page in a tab** (`tab.ts`, `page.ts`, `page-fns.ts`): the end-to-end encrypted chats (read
+  and sent in the tab), the left rail that lists them, and the PIN check (`pin-needed`, `reprobe`).
+  One tab, one command at a time (`facebook.com`, 4 s apart, 60 an hour). Used only when a tool call
+  needs it: a read or send in an encrypted chat, `messenger_threads` with `include_encrypted: true`,
+  or a send to an id that is in neither the list nor the API's store (the rail is read to find it).
+  The background refresh never calls `helper.tab` or `helper.run`; if a fetch fails, nothing falls
+  back to the tab.
 
 Every tool answer has a `Route:` line that says which road served it and, for the tab, why
 (`sourceLine` in `list.ts`, `threadRoute` and `sendRoute` in `tools.ts`).
+
+Before 2026-10-15 the probe and the tokens were read in the tab on every refresh (`probeCode`,
+`tokensCode`, `page-tokens.ts`); the "Live check" below describes that version and is kept for the
+API facts it recorded.
 
 ## Live check, 2026-10-14
 
@@ -80,6 +88,21 @@ No send was made, and no other request.
   names, versions). Not needed while the doc ids above keep working; needs a look at the page's
   network requests if they stop.
 - **The page code** (below), apart from the rail facts listed there.
+- **The patterns and flow of the fetched Messenger page (`site.ts`)**, all new on 2026-10-15 and tested
+  only against invented HTML (`test/fixtures/html/facebook-*.html`): that the tokens are in the
+  server-rendered HTML in the shapes above (Facebook may send them only in a later bootloader
+  payload); that `GET /messages/` is answered with the page at all (not a redirect loop or a 400 for
+  a request without the page's own headers); that a signed-out reader is redirected to `/login/`
+  and a doubted session to `/checkpoint/`, and that `helper.fetch` with `redirect: "follow"` exposes
+  that final URL in `url` (the types say it does); that a redirect to `/login/` or `/checkpoint/` is
+  not refused by the Helper as outside the manifest's sites (those paths were added to the manifest
+  for it; `/login/` may also appear as `login.php`); that `cookies: ["c_user"]` returns the cookie
+  (the types say the asked cookies come back by name; `c_user` is not HttpOnly, but the Helper's
+  cookie access was not seen). If the cookie is not returned the user id falls back to the page JSON.
+- **That the fetched page's token works for the API.** The same `fb_dtsg` and `lsd` were taken from
+  the tab's page before; the HTML of a fetch may carry different ones (for example, not bound to the
+  tab's session). If the API refuses them, the list read says "not in a shape this plugin can read"
+  or "signed out", and the fix is to read them from where the tab's page does.
 
 ## The API calls (`web.ts`)
 
@@ -89,16 +112,35 @@ https://www.facebook.com/messages/`, credentials included (the Helper's default)
 `av` and `__user` (the user id), `__a=1`, `fb_dtsg`, `jazoest` (`"2"` and the sum of the character
 codes of `fb_dtsg`), `lsd`. Seen working live for both reads.
 
-### Tokens (`pageTokens`)
+### Tokens and the sign-in probe (`site.ts`) (UNVERIFIED against live Facebook)
 
-| Field | Read from | Fallback |
-|---|---|---|
-| `fb_dtsg` | `require("DTSGInitialData").token` | `"DTSGInitialData",[],{"token":"…"}` in a `script[type="application/json"]` |
-| `lsd` | `require("LSD").token` | `"LSD",[],{"token":"…"}` inline |
-| user id | `require("CurrentUserInitialData").USER_ID` | `"USER_ID":"…"` inline; `"0"` means signed out |
-| doc ids | `require("<Name>_facebookRelayOperation")` (a string), else `require("<Name>$Parameters").params.id` | `DOC_IDS`; live, the page has none, so `DOC_IDS` is what is sent |
+One `GET https://www.facebook.com/messages/` (`accept: text/html`, `redirect: "follow"`, credentials
+included), with `cookies: ["c_user"]` so the Helper hands that cookie back. Done on every background
+refresh (so the tokens are always fresh) and whenever a tool needs tokens and has none.
 
-Kept in memory until a read fails to parse (then read again once) or Facebook says signed out.
+| Field | Read from |
+|---|---|
+| `fb_dtsg` | `"DTSGInitialData",[],{"token":"…"}`, else `"dtsg":{"token":"…"}` in the HTML |
+| `lsd` | `"LSD",[],{"token":"…"}`, else `"lsd":"…"` |
+| user id | the `c_user` cookie, else `"USER_ID":"…"`, `"actorID":"…"` or `"ACCOUNT_ID":"…"` in the HTML; `"0"` or none means signed out |
+| doc ids | not read: `DOC_IDS` in `web.ts` is what is sent (the page had none live either) |
+
+What the answer means (`parseSite`, with `classify` for the status and final URL):
+
+- final URL under `/checkpoint/`, `/challenge/` or `/two_step_verification/`, or a `checkpoint_required`
+  body: **checkpoint**;
+- final URL `/login…`, `"error":1357001`, or no user id (no `c_user`, `USER_ID` `"0"` or absent, so a
+  login form served in place): **signed out**;
+- 429, or any status of 400 or more: a **failure** with the status in the words;
+- a user id but no `fb_dtsg` or `lsd`: a **failure** naming the missing token (the pattern may have
+  changed); never read as signed out.
+
+A failed fetch (network, refused, lost answer) is a failure with the Helper's words. In none of these
+cases is a tab opened.
+
+Kept in memory until a read fails to parse (then fetched again once) or Facebook says signed out. A PIN
+prompt cannot be seen by a fetch: `access` stays `pin-needed` after one tab probe saw it, until the next
+tab probe sees it gone.
 
 ### The list: `MessengerGraphQLThreadlistFetcher` (verified 2026-10-14)
 
@@ -144,8 +186,10 @@ Kept in memory until a read fails to parse (then read again once) or Facebook sa
   or `{"error":<code>,"errorSummary":"…"}`.
 - Sent with `retry: "never"`. Before the card, a conversation not yet known as encrypted or not is
   asked about with `MessengerGraphQLThreadFetcher` (one message): no thread means encrypted (sent in
-  the page); no clear answer also means the page, which works for either kind, and the card and the
-  answer say why. An id that was never listed or read is refused.
+  the page); no clear answer (the API failed) means nothing is sent and no tab is opened, and the
+  answer says so. An id that was never listed or read is asked about too: no thread means the rail is
+  read in the tab to find it (else refused); a thread means refused as "not a conversation from
+  messenger_threads".
 - Once the request may have left the browser, anything but Facebook's own refusal (a lost answer, a
   timeout, an unreadable body, a 5xx) is reported as "not known whether the message went out".
 
@@ -198,10 +242,18 @@ event) sends, and that the box empties after a send.
 - `tab` only finds an open tab matching the URL, else creates one; it never navigates. The plugin asks
   for `https://www.facebook.com/messages/` with `match: "prefix"` and nothing else, and the code
   strings navigate themselves (`pageGoTo`). Reading the rail does not move a tab that is on a thread
-  page: any messages page shows the rail.
-- The manifest's sites are `/messages/*`, `/api/graphql/*` and `/messaging/send/*`. A signed-out or
-  checkpoint redirect lands outside them, so such a fetch may be refused instead of classified; check
-  live and widen `sites` if so.
-- In the background the plugin only refreshes the status line: a probe and the list (the API, then
-  the rail) every 15 minutes (up to 30 % later), 30 minutes after a page state or two failures in a
-  row. Behind a PIN prompt the rail is not read, and the list is the API's alone.
+  page: any messages page shows the rail. Only the tab route (`tab.ts`, and `readInPage` /
+  `sendInPage` in `messenger.ts`) calls `helper.tab` or `helper.run`.
+- The manifest's sites are `/messages/*`, `/api/graphql/*`, `/messaging/send/*`, and `/login/*`,
+  `/login.php*`, `/checkpoint/*`, `/two_step_verification/*` so that a signed-out or checkpoint
+  redirect of the fetched Messenger page is not refused as leaving the sites. Check live that the
+  Helper accepts these; if it still refuses, the error says `refused` and the tool answer shows it.
+- In the background the plugin only refreshes the status line: the fetched Messenger page (probe and
+  tokens) and the API's list every 15 minutes (up to 30 % later), 30 minutes after a page state or two
+  failures in a row. The list holds the API's rows plus the encrypted chats already known from an
+  earlier rail read (`state.e2ee`, the e2ee rows of the last list). The rail is read, and the PIN
+  checked, only when `messenger_threads` is asked for `include_encrypted`, an encrypted chat is read
+  or sent, or a send names an id that neither the list nor the API knows.
+- The PIN check (`probeCode`, then `reprobeCode` once per ten minutes) runs in the tab before every
+  tab read, send and rail read. It does not run on the API route, so a PIN prompt does not stop an
+  unencrypted chat.

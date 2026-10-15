@@ -19,7 +19,12 @@ function row(id: string, more: Partial<ThreadRow> = {}): ThreadRow {
 const ok = <T>(value: T): Read<T> => ({ ok: true, value });
 const failed: Read<ThreadRow[]> = { ok: false, kind: "other", message: "Facebook answered 500" };
 
-function reads(api: Read<ThreadRow[]>, rail: Read<ThreadRow[]>, signedIn = true) {
+/** `rail: false` is a background read: no tab. `blocked` is why the asked-for rail was not read. */
+function reads(
+  api: Read<ThreadRow[]>,
+  rail: Read<ThreadRow[]> | false,
+  more: { blocked?: string; known?: ThreadRow[] } = {},
+) {
   const asked: string[] = [];
   const logged: string[] = [];
   const given: ListReads = {
@@ -27,11 +32,15 @@ function reads(api: Read<ThreadRow[]>, rail: Read<ThreadRow[]>, signedIn = true)
       asked.push("api");
       return api;
     },
-    rail: async () => {
-      asked.push("rail");
-      return rail;
-    },
-    signedIn,
+    rail:
+      rail === false || (more.blocked ?? "") !== ""
+        ? null
+        : async () => {
+            asked.push("rail");
+            return rail;
+          },
+    railBlocked: more.blocked ?? "",
+    known: more.known ?? [],
     log: (event) => void logged.push(event),
   };
   return { given, asked, logged };
@@ -88,12 +97,35 @@ test("when the rail fails the API's list stands, and says the encrypted chats ar
   );
 });
 
+test("without the rail the list is the API's plus the known encrypted chats, and no tab is read", async () => {
+  const known = [row("1", { name: "Ada", e2ee: true }), row("2", { name: "stale" })];
+  const { given, asked } = reads(ok([row("2", { name: "fresh" }), row("3")]), false, { known });
+  const read = await readList(given);
+  if (!read.ok) throw new Error(read.message);
+  expect(read.value.rows.map((r) => `${r.id}:${r.name}`)).toEqual(["2:fresh", "3:name 3", "1:Ada"]);
+  expect(read.value.rows[2]?.e2ee).toBe(true);
+  expect(read.value.source).toEqual({ via: "api+known", note: "", fromPage: 1 });
+  expect(asked).toEqual(["api"]);
+  expect(sourceLine(read.value.source)).toBe(
+    "Route: Facebook's internal API, no Messenger tab opened. End-to-end encrypted chats are not in that API: 1 already known from an earlier read of the rail is listed. Ask with include_encrypted: true to read the rail in the Messenger tab.",
+  );
+  const none = await readList(reads(ok([row("2")]), false).given);
+  expect(none.ok && sourceLine(none.value.source)).toContain("none are known yet");
+});
+
+test("without the rail an API failure is the failure: no tab takes its place", async () => {
+  const { given, asked } = reads(failed, false);
+  expect(await readList(given)).toEqual(failed);
+  expect(asked).toEqual(["api"]);
+});
+
 test("behind a PIN prompt the rail is not read: the API's list alone, or the API's failure", async () => {
-  const pin = reads(ok([row("2")]), ok([row("1")]), false);
+  const note = "the Messenger tab shows a PIN prompt, so its rail was not read";
+  const pin = reads(ok([row("2")]), ok([row("1")]), { blocked: note });
   const read = await readList(pin.given);
-  expect(read.ok && read.value.source.via).toBe("api");
+  expect(read.ok && read.value.source).toEqual({ via: "api", note, fromPage: 0 });
   expect(pin.asked).toEqual(["api"]);
-  const both = reads(failed, ok([row("1")]), false);
+  const both = reads(failed, ok([row("1")]), { blocked: note });
   expect(await readList(both.given)).toEqual(failed);
   expect(both.asked).toEqual(["api"]);
 });

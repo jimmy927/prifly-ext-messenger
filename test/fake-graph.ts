@@ -7,6 +7,10 @@
  * thread's participants carry ids only, so its senders are named from the list.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { FIXTURES } from "./page-env";
+
 export const ME = "9000";
 
 function actor(id: string, name: string) {
@@ -114,7 +118,49 @@ export const NO_THREAD = { data: { message_thread: null } };
 export const SENT =
   'for (;;);{"__ar":1,"payload":{"actions":[{"message_id":"mid.$abc","thread_fbid":"1002"}]}}';
 
-export type Answer = { status?: number; url?: string; body: string };
+export type Answer = {
+  status?: number;
+  url?: string;
+  body: string;
+  /** Cookies the browser holds; the fake hands back those the request asked for. */
+  cookies?: Record<string, string>;
+};
+
+/**
+ * The saved facebook.com/messages/ answers (test/fixtures/html/facebook-*.html) for each page state,
+ * with the final URL the browser would report and the cookies it holds in that state.
+ */
+export const SITE_PAGES: Record<
+  string,
+  { file: string; url: string; cookies: Record<string, string> }
+> = {
+  "signed-in": {
+    file: "facebook-signed-in",
+    url: "https://www.facebook.com/messages/",
+    cookies: { c_user: ME },
+  },
+  "signed-out": {
+    file: "facebook-signed-out",
+    url: "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fmessages%2F",
+    cookies: {},
+  },
+  checkpoint: {
+    file: "facebook-checkpoint",
+    url: "https://www.facebook.com/checkpoint/1501092823525282/",
+    cookies: { c_user: ME },
+  },
+};
+
+/** The saved page of a state as the fake browser answers a GET of /messages/. */
+export function sitePage(state: string): Answer {
+  const page = SITE_PAGES[state];
+  if (page === undefined) throw new Error(`No saved facebook.com page for ${state}`);
+  return {
+    url: page.url,
+    cookies: page.cookies,
+    body: readFileSync(join(FIXTURES, "html", `${page.file}.html`), "utf8"),
+  };
+}
 
 /** The default answer to each request, by friendly name and, for a thread, by the id asked for. */
 export function defaultAnswer(name: string, form: URLSearchParams): Answer | null {

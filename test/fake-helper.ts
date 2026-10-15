@@ -14,7 +14,8 @@ import type {
   HelperLookup,
   HelperTarget,
 } from "@prifly/extension-api";
-import { type Answer, defaultAnswer } from "./fake-graph";
+import { SITE_URL } from "../site";
+import { type Answer, defaultAnswer, SITE_PAGES, sitePage } from "./fake-graph";
 import { FIXTURES } from "./page-env";
 
 /** What the Helper rejects with; `kind` is what the plugin branches on. */
@@ -54,14 +55,16 @@ export type FakeHelper = {
   answer(kind: string, value: unknown): void;
   /** The next `run` of this kind answers this, then the recorded answer again. */
   answerOnce(kind: string, value: unknown): void;
+  /** Which saved facebook.com/messages/ page the fetch of it gets: signed-in, signed-out, checkpoint. */
+  siteIs(state: string): void;
   /** Replaces the answer to a fetch by friendly name; a function sees the form. */
   answerFetch(name: string, answer: Answer | ((form: URLSearchParams) => Answer)): void;
   /** The next fetch rejects with a HelperError of this kind, or (with "lost") answers unknown. */
   failNextFetch(kind: string): void;
   /** Awaited inside every `tab` call, after it is recorded: lets a test act between the tab and the run. */
   onTab(hook: () => Promise<void>): void;
-  /** The next `run` rejects with a HelperError of this kind. */
-  failNext(kind: string): void;
+  /** The next `run` (of this kind of code, when `only` is given) rejects with a HelperError of this kind. */
+  failNext(kind: string, only?: string): void;
   /** The next `run` resolves `{state: "unknown"}`: the browser's answer was lost. */
   loseNext(): void;
   calls: Call[];
@@ -90,15 +93,31 @@ function nameOf(request: HelperFetchRequest): string {
   return request.headers?.["x-fb-friendly-name"] ?? request.url;
 }
 
+/** The cookies the request asked for are the ones handed back, as the Helper does. */
+function reply(request: HelperFetchRequest, answer: Answer, asked: string[]) {
+  const held = Object.entries(answer.cookies ?? {}).filter(([cookie]) => asked.includes(cookie));
+  return {
+    status: answer.status ?? 200,
+    statusText: "",
+    url: answer.url ?? request.url,
+    headers: {},
+    body: answer.body,
+    cookies: Object.fromEntries(held),
+  };
+}
+
 export function fakeHelper(
   pages: string[] = ["signed-in"],
   status: Partial<ExtensionHelperStatus> = {},
 ): FakeHelper {
   const answers = loadPages(...pages);
+  // The saved facebook.com page the fetch of /messages/ gets: the state the tab fixtures name.
+  let siteState = pages.find((page) => page in SITE_PAGES) ?? "signed-in";
   const fetchAnswers = new Map<string, Answer | ((form: URLSearchParams) => Answer)>();
   const calls: Call[] = [];
   let handler: ((status: ExtensionHelperStatus) => void) | undefined;
   let failure: string | null = null;
+  let failureOnly: string | undefined;
   let fetchFailure: string | null = null;
   let lose = false;
   let tabHook: (() => Promise<void>) | undefined;
@@ -115,14 +134,18 @@ export function fakeHelper(
     answerOnce: (kind, value) => {
       once[kind] = [...(once[kind] ?? []), value];
     },
+    siteIs: (state) => {
+      siteState = state;
+    },
     answerFetch: (name, answer) => {
       fetchAnswers.set(name, answer);
     },
     failNextFetch: (kind) => {
       fetchFailure = kind;
     },
-    failNext: (kind) => {
+    failNext: (kind, only) => {
       failure = kind;
+      failureOnly = only;
     },
     onTab: (hook) => {
       tabHook = hook;
@@ -157,16 +180,12 @@ export function fakeHelper(
           throw new HelperError(kind);
         }
         const given = fetchAnswers.get(name);
+        const fallback = (req: HelperFetchRequest, n: string, f: URLSearchParams) =>
+          req.url === SITE_URL ? sitePage(siteState) : defaultAnswer(n, f);
         const answer =
-          typeof given === "function" ? given(form) : (given ?? defaultAnswer(name, form));
+          typeof given === "function" ? given(form) : (given ?? fallback(request, name, form));
         if (answer === null) throw new HelperError("refused", `No fake answer for ${name}`);
-        return {
-          status: answer.status ?? 200,
-          statusText: "",
-          url: answer.url ?? request.url,
-          headers: {},
-          body: answer.body,
-        };
+        return reply(request, answer, options.cookies ?? []);
       },
       tab: async (target, options = {}) => {
         calls.push({
@@ -185,7 +204,7 @@ export function fakeHelper(
       run: async (target, code, options = {}) => {
         const kind = /\/\* messenger:(\w+) /.exec(code)?.[1] ?? "other";
         calls.push({ method: "run", target, kind, code, options: { ...options } });
-        if (failure !== null) {
+        if (failure !== null && (failureOnly === undefined || failureOnly === kind)) {
           const kindOfFailure = failure;
           failure = null;
           throw new HelperError(kindOfFailure);

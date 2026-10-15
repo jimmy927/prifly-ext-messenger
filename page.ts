@@ -50,9 +50,7 @@ import {
   pageVisible,
   type ThreadArgs,
 } from "./page-fns";
-import { pageTokens } from "./page-tokens";
 import { BASE_URL, LIMITS, REQUESTS_URL, SELECTORS, TABLE } from "./selectors";
-import { DOC_NAMES } from "./web";
 
 export const PAGE_VERSION = "2026-10-b";
 
@@ -177,9 +175,4 @@ export function sendCode(
   const helpers = [...NAV_HELPERS, pageCaretAtEnd, pageComposer, pageDraft, pageSubmit];
   const nav = { ...threadNav(id, e2ee, SELECTORS.composer), tries };
   return build("send", pageSend, helpers, { version: PAGE_VERSION, text, nav, submitTries });
-}
-
-/** `{fb_dtsg, lsd, userId, docIds: {name: id}}`, read from the page; no navigation. */
-export function tokensCode(): string {
-  return build("tokens", pageTokens, [], { version: PAGE_VERSION, docNames: DOC_NAMES });
 }

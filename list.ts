@@ -1,10 +1,11 @@
 /**
- * The conversation list from its two sources, and the words that say which one served it.
+ * The conversation list from its sources, and the words that say which one served it.
  *
  * Facebook's internal API lists only the conversations its servers can read; end-to-end encrypted
  * chats are not in it (seen live on 2026-10-14: 13 of 32 rail entries were missing from it, all of
- * them encrypted). Those exist only in the page, so they come from the left rail of the Messenger
- * tab. When the API fails, the whole list comes from the rail.
+ * them encrypted). Those exist only in the page, so they come from the left rail of a Messenger
+ * tab, and that tab is opened only when a tool call asks for the encrypted chats. Without that, the
+ * list is the API's plus the encrypted chats already known from an earlier read of the rail.
  */
 
 import type { FailKind } from "./helper";
@@ -16,12 +17,17 @@ export type Read<T> =
   | { ok: false; kind: FailKind | "refused"; message: string };
 
 /**
- * Which road served the list: "api+page" is the API with the encrypted chats from the rail, "api"
- * the API alone (the rail could not be read), "page" the rail alone (the API failed).
+ * Which road served the list: "api+known" is the API with the encrypted chats already known (no tab
+ * was opened), "api+page" the API with the encrypted chats from the rail just read, "api" the API
+ * alone (the rail was asked for and could not be read), "page" the rail alone (the API failed while
+ * the rail was asked for).
  */
-export type ListVia = "api" | "api+page" | "page";
+export type ListVia = "api" | "api+known" | "api+page" | "page";
 
-/** `note` says why a road was not taken; `fromPage` counts the rows that came from the rail. */
+/**
+ * `note` says why a road was not taken; `fromPage` counts the rows that did not come from the API
+ * (read from the rail now, or known from an earlier read of it).
+ */
 export type ListSource = { via: ListVia; note: string; fromPage: number };
 
 /**
@@ -49,45 +55,63 @@ export function countFromPage(api: ThreadRow[], merged: ThreadRow[]): number {
   return merged.filter((row) => !ids.has(row.id)).length;
 }
 
+/** The API's rows, then the known encrypted chats the API does not have. */
+export function withKnown(api: ThreadRow[], known: ThreadRow[]): ThreadRow[] {
+  const ids = new Set(api.map((row) => row.id));
+  const extra = known.filter((row) => !ids.has(row.id)).map((row) => ({ ...row, e2ee: true }));
+  return [...api, ...extra];
+}
+
 export type Listed = { rows: ThreadRow[]; source: ListSource };
 
 export type ListReads = {
   /** The API's list. */
   api(): Promise<Read<ThreadRow[]>>;
-  /** The left rail of the Messenger tab. */
-  rail(): Promise<Read<ThreadRow[]>>;
-  /** The page was last seen signed in with nothing in the way (no PIN prompt). */
-  signedIn: boolean;
+  /** The left rail of the Messenger tab; null when no tab is to be opened (a background refresh). */
+  rail: (() => Promise<Read<ThreadRow[]>>) | null;
+  /** Why the rail was asked for but not read (a PIN prompt in the tab); "" when it was readable. */
+  railBlocked: string;
+  /** The encrypted chats seen on an earlier read of the rail. */
+  known: ThreadRow[];
   log(event: string, fields: Record<string, string | number | boolean | null>): void;
 };
 
 /**
- * The list through the API, with the encrypted chats (not in the API) from the page's left rail.
- * When the API fails, the whole list from the rail; when the rail fails, the API's list alone. The
- * rail is read only on a page seen signed in with nothing in the way.
+ * The list through the API, with the encrypted chats (not in the API) from the page's left rail
+ * when `rail` is given, else the ones already known. When the API fails and the rail was asked for,
+ * the whole list comes from the rail; with no rail the API's failure stands and no tab is opened.
  */
 export async function readList(reads: ListReads): Promise<Read<Listed>> {
   const viaApi = await reads.api();
+  const { rail } = reads;
   if (!viaApi.ok) {
     reads.log("list_api_failed", { kind: viaApi.kind, message: viaApi.message.slice(0, 200) });
-    if (viaApi.kind === "refused" || !reads.signedIn) return viaApi;
-    const rail = await reads.rail();
-    if (!rail.ok) return rail;
-    const source: ListSource = { via: "page", note: viaApi.message, fromPage: rail.value.length };
-    return { ok: true, value: { rows: rail.value, source } };
+    if (viaApi.kind === "refused" || rail === null) return viaApi;
+    const fallback = await rail();
+    if (!fallback.ok) return fallback;
+    const source: ListSource = {
+      via: "page",
+      note: viaApi.message,
+      fromPage: fallback.value.length,
+    };
+    return { ok: true, value: { rows: fallback.value, source } };
   }
   const api = viaApi.value;
-  if (!reads.signedIn) {
-    const note = "the Messenger tab shows a PIN prompt, so its rail was not read";
+  if (rail === null) {
+    const rows = withKnown(api, reads.known);
+    const source: ListSource =
+      reads.railBlocked === ""
+        ? { via: "api+known", note: "", fromPage: rows.length - api.length }
+        : { via: "api", note: reads.railBlocked, fromPage: 0 };
+    return { ok: true, value: { rows, source } };
+  }
+  const read = await rail();
+  if (!read.ok) {
+    reads.log("list_rail_failed", { kind: read.kind, message: read.message.slice(0, 200) });
+    const note = `the Messenger tab's rail could not be read (${read.message})`;
     return { ok: true, value: { rows: api, source: { via: "api", note, fromPage: 0 } } };
   }
-  const rail = await reads.rail();
-  if (!rail.ok) {
-    reads.log("list_rail_failed", { kind: rail.kind, message: rail.message.slice(0, 200) });
-    const note = `the Messenger tab's rail could not be read (${rail.message})`;
-    return { ok: true, value: { rows: api, source: { via: "api", note, fromPage: 0 } } };
-  }
-  const rows = mergeRows(api, rail.value);
+  const rows = mergeRows(api, read.value);
   const source: ListSource = { via: "api+page", note: "", fromPage: countFromPage(api, rows) };
   return { ok: true, value: { rows, source } };
 }
@@ -104,6 +128,13 @@ export function sourceLine(source: ListSource | null): string {
   }
   if (source.via === "api") {
     return `Route: Facebook's internal API. End-to-end encrypted chats are not in that API and are missing here: ${source.note}.`;
+  }
+  if (source.via === "api+known") {
+    const known =
+      source.fromPage === 0
+        ? "none are known yet"
+        : `${source.fromPage} already known from an earlier read of the rail ${source.fromPage === 1 ? "is" : "are"} listed`;
+    return `Route: Facebook's internal API, no Messenger tab opened. End-to-end encrypted chats are not in that API: ${known}. Ask with include_encrypted: true to read the rail in the Messenger tab.`;
   }
   if (source.fromPage === 0) {
     return "Route: Facebook's internal API (the Messenger tab's rail showed no other conversations).";
