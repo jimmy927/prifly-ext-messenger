@@ -43,6 +43,8 @@ export type Options = {
   old?: boolean;
   /** A prifly older than extension-api 0.7.0: the confirm card drops `content`. */
   dropsContent?: boolean;
+  /** A prifly with `api.confirmEdit` (feature "confirm-edit"): the card's text can be edited. */
+  editable?: boolean;
   /** What the dice give, 0 to 1; 0 makes the background refresh exactly 15 minutes. */
   random?: number;
 };
@@ -57,6 +59,7 @@ export async function start(options: Options = {}): Promise<Harness> {
     ...(options.noHelper === true ? {} : { helper: helper.helper }),
     ...(options.old === true ? { old: true } : {}),
     ...(options.dropsContent === true ? { dropsContent: true } : {}),
+    ...(options.editable === true ? { editable: true } : {}),
   });
   const stop = await extension.activateWith(api.api, clock.clock, () => options.random ?? 0);
   const messenger = extension.running();

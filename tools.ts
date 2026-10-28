@@ -7,7 +7,7 @@
  */
 
 import { join } from "node:path";
-import type { ExtensionTool } from "@prifly/extension-api";
+import type { ConfirmSpec, ExtensionApi, ExtensionTool } from "@prifly/extension-api";
 import { safeName, savePictures, transcript } from "./format";
 import { sourceLine } from "./list";
 import type { Messenger, SendRoute, ThreadAnswer } from "./messenger";
@@ -15,6 +15,17 @@ import { NOT_KNOWN } from "./problem";
 import type { ThreadRow } from "./results";
 
 export const MAX_TEXT = 4000;
+
+/**
+ * `api.confirmEdit` is newer than the published extension-api (0.7.0): the same card as `confirm`,
+ * with `content` drawn as a text area the reader may change. It resolves with the text as the reader
+ * left it, or null where `confirm` would answer false. Advertised by the feature "confirm-edit".
+ */
+type EditableApi = ExtensionApi & {
+  confirmEdit?: (spec: ConfirmSpec & { content: string }) => Promise<string | null>;
+};
+
+const CANCELLED = "Not done: you cancelled. Nothing was sent.";
 
 function text(args: Record<string, unknown>, key: string): string {
   const value = args[key];
@@ -116,6 +127,41 @@ function sendRoute(route: SendRoute): string {
     : `Route: typed and sent in the reader's Messenger tab, because ${route.why}.`;
 }
 
+/**
+ * Shows the card and answers with the text to send, or why nothing is. Where prifly has the
+ * "confirm-edit" feature the reader may change the text on the card, so `content` is only the text
+ * (the group mention moves to the summary); otherwise it is the plain confirm card.
+ */
+async function askReader(
+  api: EditableApi,
+  card: Pick<ConfirmSpec, "title" | "details">,
+  who: { name: string; group: string; where: string; body: string },
+): Promise<{ text: string } | { refused: string }> {
+  const { name, group, where, body } = who;
+  if (!(api.features as readonly string[]).includes("confirm-edit") || !api.confirmEdit) {
+    const confirmed = await api.confirm?.({
+      ...card,
+      summary: `Send this message to ${name} on Messenger${where}.`,
+      content: `To: ${name}${group}\n\n${body}`,
+    });
+    return confirmed ? { text: body } : { refused: CANCELLED };
+  }
+  const edited = await api.confirmEdit({
+    ...card,
+    summary: `Send this message to ${name}${group} on Messenger${where}.`,
+    content: body,
+  });
+  if (edited === null) return { refused: CANCELLED };
+  const text = edited.trim();
+  if (text === "") return { refused: "Not done: you emptied the text, so nothing was sent." };
+  if (text.length > MAX_TEXT) {
+    return {
+      refused: `Not done: the edited text is longer than ${MAX_TEXT} characters, so nothing was sent.`,
+    };
+  }
+  return { text };
+}
+
 async function send(m: Messenger, args: Record<string, unknown>): Promise<string> {
   const id = text(args, "id");
   const body = text(args, "text").trim();
@@ -138,17 +184,18 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
   // the reader must still see the exact text before they confirm. Nothing tells us which prifly
   // this is, so the text is always repeated.
   const where = route.route === "page" ? " through the Messenger tab" : "";
-  const confirmed = await m.api.confirm({
+  const card = {
     title: "Send a Messenger message",
-    summary: `Send this message to ${name} on Messenger${where}.`,
-    content: `To: ${name}${row?.isGroup === true ? " (group)" : ""}\n\n${body}`,
     details: `Conversation: ${id}\n${how}\n\n${body}`,
-  });
-  if (!confirmed) return "Not done: you cancelled. Nothing was sent.";
+  };
+  const group = row?.isGroup === true ? " (group)" : "";
+  const asked = await askReader(m.api, card, { name, group, where, body });
+  if ("refused" in asked) return asked.refused;
+  const final = asked.text;
   try {
-    if (route.route === "page") await sendInPage(m, id, name, body);
+    if (route.route === "page") await sendInPage(m, id, name, final);
     else {
-      const sent = await m.sendViaApi(id, body);
+      const sent = await m.sendViaApi(id, final);
       if ("error" in sent)
         throw new Error(`Not sent: Facebook refused the message (${sent.error}).`);
     }
@@ -156,6 +203,9 @@ async function send(m: Messenger, args: Record<string, unknown>): Promise<string
     // Whatever became of the message, the answer says which road it took.
     const message = caught instanceof Error ? caught.message : String(caught);
     throw new Error(`${message}\n${how}`);
+  }
+  if (final !== body) {
+    return `Sent to ${name} (conversation ${id}).\n${how}\nThe reader edited the text before sending. What was sent:\n${final}`;
   }
   return `Sent to ${name} (conversation ${id}).\n${how}\n${body}`;
 }
@@ -232,7 +282,7 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
     {
       name: "messenger_send",
       description:
-        "Sends a text message in one Messenger conversation. The reader first sees a confirm card with the recipient and the exact text; it is sent only if they confirm, and the answer says what was sent or that they cancelled. An unencrypted chat is sent through Facebook's internal API with no browser tab; an end-to-end encrypted chat is typed and sent in the reader's Messenger tab, which comes to the front.",
+        "Sends a text message in one Messenger conversation. The reader first sees a confirm card with the recipient and the exact text, which the reader may edit there; it is sent only if they confirm, exactly as they left it, and the answer says what was sent (and that the reader edited it, if so) or that they cancelled. An unencrypted chat is sent through Facebook's internal API with no browser tab; an end-to-end encrypted chat is typed and sent in the reader's Messenger tab, which comes to the front.",
       inputSchema: {
         type: "object",
         properties: {

@@ -179,6 +179,10 @@ export type FakeApi = {
   statuses: string[];
   /** What the fake reader answers the next confirm cards; true until set. */
   answerConfirm(answer: boolean): void;
+  /** Every editable card asked for, in order, with the text the fake reader left in it. */
+  edits: { spec: ConfirmSpec & { content: string }; answer: string | null }[];
+  /** What the fake reader leaves in the next editable cards: a text, or null for Cancel; the card's own content until set. */
+  answerEdit(answer: string | null): void;
 };
 
 /** A fake `api`; parts left out of `options` are prifly's quiet defaults. */
@@ -193,10 +197,13 @@ export function fakeApi(
     old?: boolean;
     /** A prifly older than extension-api 0.7.0: its confirm card drops `content`. */
     dropsContent?: boolean;
+    /** A prifly with `api.confirmEdit` and the feature "confirm-edit". */
+    editable?: boolean;
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
   let confirmAnswer = true;
+  let editAnswer: string | null | undefined;
   const fake: Omit<FakeApi, "api" | "tools" | "callTool"> = {
     shown: [],
     flags: new Map(),
@@ -205,6 +212,10 @@ export function fakeApi(
     prompts: [],
     confirms: [],
     statuses: [],
+    edits: [],
+    answerEdit: (answer) => {
+      editAnswer = answer;
+    },
     answerConfirm: (answer) => {
       confirmAnswer = answer;
     },
@@ -224,9 +235,28 @@ export function fakeApi(
           },
           status: (text) => void fake.statuses.push(text),
         };
-  const api: ExtensionApi = {
-    features: ["settings", "start-session", "session-lookup", "helper", "confirm", "status"],
+  const edit =
+    options.editable === true && options.old !== true
+      ? {
+          confirmEdit: async (spec: ConfirmSpec & { content: string }) => {
+            const answer = editAnswer === undefined ? spec.content : editAnswer;
+            fake.edits.push({ spec, answer });
+            return answer;
+          },
+        }
+      : {};
+  const api: ExtensionApi & Partial<typeof edit> = {
+    features: [
+      "settings",
+      "start-session",
+      "session-lookup",
+      "helper",
+      "confirm",
+      "status",
+      ...(options.editable === true ? ["confirm-edit"] : []),
+    ],
     ...cards,
+    ...edit,
     ...(options.helper === undefined ? {} : { helper: options.helper }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.connections === undefined ? {} : { connections: options.connections }),

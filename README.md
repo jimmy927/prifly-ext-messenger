@@ -22,8 +22,9 @@ OAuth, no public API, no second login.
   is checked only on this tab route.
 - **Every answer says its route** (a `Route:` line): Facebook's internal API, or your Messenger tab
   and why the tab was used.
-- **Sending** always shows you a confirm card first, with the recipient and the exact text. Cancel and
-  nothing is sent. Confirm and it goes out: through the internal API for an unencrypted chat, typed
+- **Sending** always shows you a confirm card first, with the recipient and the exact text, which you
+  can edit there on a prifly with `confirm-edit` (what you confirm is what is sent; emptying it sends
+  nothing). Cancel and nothing is sent. Confirm and it goes out: through the internal API for an unencrypted chat, typed
   and submitted in your Messenger tab (brought to the front) for an encrypted one. The session is told
   what was sent.
 - **One status line** in Settings → Extensions: "Connected through Chrome 154 · 12 conversations", or
