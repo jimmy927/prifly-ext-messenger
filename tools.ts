@@ -11,6 +11,7 @@ import type { ConfirmSpec, ExtensionApi, ExtensionTool } from "@prifly/extension
 import { safeName, savePictures, transcript } from "./format";
 import { sourceLine } from "./list";
 import type { Messenger, SendRoute, ThreadAnswer } from "./messenger";
+import { fullSize } from "./photos";
 import { NOT_KNOWN } from "./problem";
 import type { ThreadRow } from "./results";
 
@@ -97,6 +98,7 @@ async function thread(m: Messenger, args: Record<string, unknown>): Promise<stri
   const max = whole(args, "max", 1, 100, 30);
   const answer = await m.readThread(id, max);
   const { read } = answer;
+  const sizes = args["full_size_pictures"] === true ? await fullSizeLine(m, answer) : "";
   const saved = await savePictures(join(m.api.folder, "threads", safeName(id)), read.messages);
   const name = m.row(id)?.name || read.name || id;
   const body =
@@ -108,10 +110,23 @@ async function thread(m: Messenger, args: Record<string, unknown>): Promise<stri
   return [
     `Conversation with ${name} (${id}), the last ${read.messages.length} messages, oldest first.`,
     threadRoute(answer),
+    ...(sizes === "" ? [] : [sizes]),
     body,
   ]
     .join("\n")
     .concat(pictures);
+}
+
+/** Asks for the full-size pictures of an API read, and says in one line how many it got and why not. */
+async function fullSizeLine(m: Messenger, answer: ThreadAnswer): Promise<string> {
+  if (answer.via !== "api") {
+    return "Full-size pictures: not asked, since this chat was read in the Messenger tab.";
+  }
+  const { full, previews, why } = await fullSize(answer.read, (recipe) => m.fetchOnce(recipe));
+  if (full + previews === 0) return "Full-size pictures: this read has no pictures.";
+  const stayed =
+    previews === 0 ? "" : `, ${previews} stayed previews (${why || "no reason given"})`;
+  return `Full-size pictures: ${full} of ${full + previews} now have their original-size URL${stayed}.`;
 }
 
 /** Who a conversation is with, for the card and the answer. */
@@ -258,7 +273,7 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
     {
       name: "messenger_thread",
       description:
-        "Reads one Messenger conversation by id (from messenger_threads): its last messages as a transcript, oldest first, and whether it is end-to-end encrypted. Unencrypted chats are read through Facebook's internal API with no browser tab. Encrypted chats are read in the reader's Messenger tab (it opens one), one at a time and paced; pictures read there are saved to disk with their paths in the transcript.",
+        "Reads one Messenger conversation by id (from messenger_threads): its last messages as a transcript, oldest first, and whether it is end-to-end encrypted. Unencrypted chats are read through Facebook's internal API with no browser tab. Encrypted chats are read in the reader's Messenger tab (it opens one), one at a time and paced; pictures read there are saved to disk with their paths in the transcript. Pictures of unencrypted chats are Facebook's 720 px previews unless full_size_pictures is set; videos are listed as [video: url].",
       inputSchema: {
         type: "object",
         properties: {
@@ -272,6 +287,11 @@ export function messengerTools(m: () => Messenger | null): ExtensionTool[] {
             minimum: 1,
             maximum: 100,
             description: "How many recent messages; default 30.",
+          },
+          full_size_pictures: {
+            type: "boolean",
+            description:
+              "Ask Facebook for each picture's original-size URL instead of the 720 px preview (unencrypted chats only). One extra request per picture, paced, for the newest 40 at most; a picture Facebook will not give stays a preview and the answer says why. Default false.",
           },
         },
         required: ["id"],

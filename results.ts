@@ -30,7 +30,23 @@ export type ThreadRow = {
   isGroup: boolean;
   folder: Folder;
 };
-export type PictureRef = { src: string; dataUrl?: string };
+/**
+ * A picture, or with `kind: "video"` a video (`src` is then the mp4). `id` is Facebook's attachment
+ * id and `width`/`height` the original size, when the API gave them. `full` is set when `src` was
+ * swapped for the original-size URL (`messenger_thread` with `full_size_pictures`); otherwise `src`
+ * is a preview.
+ */
+export type PictureRef = {
+  src: string;
+  dataUrl?: string;
+  kind?: "video";
+  id?: string;
+  width?: number;
+  height?: number;
+  /** A video's length in whole seconds. */
+  seconds?: number;
+  full?: true;
+};
 export type Message = {
   from: string;
   mine: boolean;
@@ -110,7 +126,15 @@ function parsePicture(value: unknown): PictureRef | null {
   const src = text(found?.["src"]);
   const dataUrl = text(found?.["dataUrl"]);
   if (found === null || (src === "" && dataUrl === "")) return null;
-  return dataUrl.startsWith("data:") ? { src, dataUrl } : { src };
+  const id = text(found["id"]);
+  const width = Number(found["width"]);
+  const height = Number(found["height"]);
+  return {
+    src,
+    ...(dataUrl.startsWith("data:") ? { dataUrl } : {}),
+    ...(id === "" ? {} : { id }),
+    ...(width > 0 && height > 0 ? { width, height } : {}),
+  };
 }
 
 function parseMessage(value: unknown): Message | null {

@@ -56,8 +56,16 @@ export async function savePictures(
 
 function pictureLines(message: Message, saved: Map<PictureRef, Saved>): string[] {
   return message.images.map((picture) => {
+    if (picture.kind === "video") {
+      return `[video: ${picture.src}${picture.seconds === undefined ? "" : ` (${picture.seconds} s)`}]`;
+    }
     const where = saved.get(picture)?.path ?? picture.src;
-    return `[picture: ${where}]`;
+    // The size is the original's, so it is said only of a URL that is the original.
+    const size =
+      picture.full === true && picture.width !== undefined && picture.height !== undefined
+        ? ` (${picture.width}×${picture.height})`
+        : "";
+    return `[picture: ${where}${size}]`;
   });
 }
 
@@ -65,7 +73,7 @@ function head(message: Message): string {
   return `${message.from}${message.at === "" ? "" : ` (${message.at})`}`;
 }
 
-/** A readable transcript, oldest first: `Ada (14:02): text`, with a line per picture. */
+/** A readable transcript, oldest first: `Ada (14:02): text`, with a line per picture or video. */
 export function transcript(messages: Message[], saved: Map<PictureRef, Saved> = new Map()): string {
   return messages
     .map((message) => {

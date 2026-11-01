@@ -19,7 +19,7 @@
 import type { ExtensionApi } from "@prifly/extension-api";
 import type { Clock } from "./clock";
 import { errorOf, type Sent } from "./graph";
-import type { Helper } from "./helper";
+import type { Fetched, Helper } from "./helper";
 import { type Listed, type Read, readList } from "./list";
 import { sendCode, threadCode } from "./page";
 import { NOT_KNOWN, PROBLEM_FALLBACK, type Problem, problemOf, whyNot } from "./problem";
@@ -38,6 +38,7 @@ import { type State, saveState } from "./state";
 import { statusLine } from "./status";
 import { TabRoute } from "./tab";
 import {
+  type Classification,
   type Creds,
   classify,
   offlineId,
@@ -62,6 +63,8 @@ function notListed(id: string): string {
 
 export type Access = ProbeState | "unknown";
 
+/** One request's reply, with the tokens it was sent with and what `classify` makes of it. */
+export type Answered = { reply: Fetched; creds: Creds; kind: Classification };
 /** A conversation read, by which road, and (for the page) why the API did not serve it. */
 export type ThreadAnswer = { read: ThreadRead; via: "api" | "page"; note: string };
 /** The road a send takes, and (for the page) why. */
@@ -331,7 +334,12 @@ export class Messenger {
     return await this.webOnce(recipe);
   }
 
-  private async webOnce<T>(recipe: Recipe<T>): Promise<Read<T>> {
+  /**
+   * One request, not yet read: its reply and the tokens it was sent with, and how `classify` takes
+   * it. A signed-out or checkpoint reply is remembered, the tokens dropped, and it comes back as a
+   * failure.
+   */
+  async fetchOnce<T>(recipe: Recipe<T>): Promise<Read<Answered>> {
     const creds = await this.ensureCreds();
     if (!creds.ok) return creds;
     const sent = await this.helper.fetch(recipe.build(creds.value), { retry: recipe.retry });
@@ -343,14 +351,21 @@ export class Messenger {
       this.showStatus();
       return { ok: false, kind: "refused", message: whyNot(this.problem() ?? PROBLEM_FALLBACK) };
     }
+    return { ok: true, value: { reply: sent.value, creds: creds.value, kind } };
+  }
+
+  private async webOnce<T>(recipe: Recipe<T>): Promise<Read<T>> {
+    const raw = await this.fetchOnce(recipe);
+    if (!raw.ok) return raw;
+    const { reply, creds, kind } = raw.value;
     if (kind !== "ok") {
-      const said = errorOf(sent.value.body);
-      const message = `Facebook answered ${sent.value.status} to ${recipe.name}${said === "" ? "" : `: ${said}`}`;
+      const said = errorOf(reply.body);
+      const message = `Facebook answered ${reply.status} to ${recipe.name}${said === "" ? "" : `: ${said}`}`;
       return { ok: false, kind: kind === "rate-limited" ? "refused" : "other", message };
     }
-    const value = recipe.parse(sent.value.body, creds.value);
+    const value = recipe.parse(reply.body, creds);
     if (value !== null) return { ok: true, value };
-    const said = errorOf(sent.value.body);
+    const said = errorOf(reply.body);
     return {
       ok: false,
       kind: "other",

@@ -2,7 +2,7 @@
   "id": "messenger",
   "name": "Facebook Messenger",
   "description": "Your own Facebook Messenger for any session: list and read your chats, and send messages you confirm on a card. Through the prifly Helper in your own signed-in browser, never through Meta's public API.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "main": "index.ts",
   "prompt": "prompt.md",
   "helper": {
@@ -13,8 +13,9 @@
       "https://www.facebook.com/checkpoint/*",
       "https://www.facebook.com/two_step_verification/*",
       "https://www.facebook.com/api/graphql/*",
-      "https://www.facebook.com/messaging/send/*"
+      "https://www.facebook.com/messaging/send/*",
+      "https://www.facebook.com/mercury/attachments/photo/*"
     ],
-    "why": "Lists and reads your chats in your own signed-in Facebook, and sends a message after you confirm it on a card. Requests go with your browser's cookies and open no tab; the login and checkpoint pages are listed only so a signed-out answer can be recognised. A Messenger tab is opened only to read or send an end-to-end encrypted chat, or when you ask for the encrypted chats in the list."
+    "why": "Lists and reads your chats in your own signed-in Facebook, sends a message after you confirm it on a card, and on request asks Facebook for the full-size version of the photos in a chat. Requests go with your browser's cookies and open no tab; the login and checkpoint pages are listed only so a signed-out answer can be recognised. A Messenger tab is opened only to read or send an end-to-end encrypted chat, or when you ask for the encrypted chats in the list."
   }
 }

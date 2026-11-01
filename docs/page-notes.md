@@ -172,6 +172,19 @@ tab probe sees it gone.
   (else `snippet`); pictures from `blob_attachments[].large_preview.uri` (or `preview`,
   `thumbnail`, `animated_image`; not seen live yet). Pictures stay links: `scontent` is outside the
   Helper's sites.
+- Seen live 2026-11-01 (thread 1222577801196601, 60 messages: 41 `MessageImage`, 7 `MessageVideo`):
+  - A `MessageImage` blob has `filename`, `preview` (280 px), `large_preview` (720 px), `thumbnail`
+    (64 px), each `{uri, width, height}` (the thumbnail without a size), `photo_encodings` (empty in
+    every blob), `legacy_attachment_id`, `original_dimensions {x, y}` (2048×1365, 3024×4032 …),
+    `original_extension` and `render_as_sticker`. There is no full-size URI in this doc. The URLs are
+    signed (`oh=`, `oe=`): changing `stp=` gives 403.
+  - A `MessageVideo` blob has `playable_url` (the mp4), `video_type` ("FILE_ATTACHMENT"),
+    `large_image`, `inbox_image`, `chat_image` (poster frames, `{uri, width, height}`),
+    `legacy_attachment_id`, `original_dimensions` and `playable_duration_in_ms`.
+  - `parseThreadHistory` keeps a picture's `src` (large_preview first), `id` (`legacy_attachment_id`)
+    and size (`original_dimensions`), and reads a blob with a `playable_url` as a video
+    (`kind: "video"`, `src` the mp4, `seconds`), shown as `[video: url (9 s)]`. Before this a video
+    matched none of the picture keys and was dropped.
 - `data.message_thread: null` is taken to mean an end-to-end encrypted chat (unverified): the id is
   remembered in `state.json` (`e2ee`) and the chat is read in the page from then on.
 
@@ -192,6 +205,24 @@ tab probe sees it gone.
   messenger_threads".
 - Once the request may have left the browser, anything but Facebook's own refusal (a lost answer, a
   timeout, an unreadable body, a 5xx) is reported as "not known whether the message went out".
+
+### Full-size photo: `/mercury/attachments/photo/` (UNVERIFIED)
+
+No answer of the thread doc holds a full-size URI, so `messenger_thread` with `full_size_pictures`
+asks the old endpoint the fbchat library used (`fetch_image_url`), once per picture with an id
+(newest first, 40 at most, paced in the API lane):
+
+- Request (`fullPicture` in `web.ts`): `GET https://www.facebook.com/mercury/attachments/photo/?photo_id=<legacy_attachment_id>`
+  plus the common fields in the query (`av`, `__user`, `__a=1`, `fb_dtsg`, `jazoest`, `lsd`), header
+  `x-fb-lsd`, origin and referer as the other requests, `redirect: "manual"`, `retry: "safe"`.
+- Answer assumed (`parseFullPicture`): `for (;;);` and JSON whose `jsmods.require` holds
+  `["ServerRedirect","redirectPageTo",[],["<full-size scontent URL>", …]]`. The first
+  `https://…fbcdn.net/…` URL of such an entry is taken (`\/` unescaped).
+- Not known in 2026: whether the endpoint still exists, whether it answers a 302 (opaque under
+  `manual`: status 0) or HTML, and whether it takes `fb_dtsg` in the query. Every such answer reads
+  as "no full-size URL": the picture stays a preview and the tool says why ("Facebook's photo
+  endpoint answered 404"). A 404 or an answer without a URL goes on to the next picture; signed out,
+  checkpoint, 429, any other 4xx/5xx or a failed request stops the asking.
 
 ### What a reply means (`classify`)
 

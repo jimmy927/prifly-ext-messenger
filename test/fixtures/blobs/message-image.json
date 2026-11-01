@@ -1,0 +1,27 @@
+{
+  "__typename": "MessageImage",
+  "attribution_app": null,
+  "attribution_metadata": null,
+  "filename": "image-1629580475328854",
+  "preview": {
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t1.15752-9/864296011_1629580478662187_5384546557735381674_n.jpg?stp=dst-jpg_p280x280_tt6&_nc_cat=107&ccb=1-7&_nc_sid=9f807c&_nc_ohc=JTG3DGQ1UpgQ7kNvwES8nGx&_nc_oc=Adox9SwMsd5bWZoxIKzW7vhPha9T84z2LDqgnEuqhNKAlDkGEKkjE4RmFAnoQs248vrrFkEOmbE3QQbIG95lvwCi&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_ss=791a0&oh=03_Q7cD6wGUiNzGLUFen-m83rzKZAUFtJ-sXsiW9gnvIicvSYEP1w&oe=6B0EC245",
+    "height": 280,
+    "width": 420
+  },
+  "large_preview": {
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t1.15752-9/864296011_1629580478662187_5384546557735381674_n.jpg?stp=dst-jpg_s720x720_tt6&_nc_cat=107&ccb=1-7&_nc_sid=9f807c&_nc_ohc=JTG3DGQ1UpgQ7kNvwES8nGx&_nc_oc=Adox9SwMsd5bWZoxIKzW7vhPha9T84z2LDqgnEuqhNKAlDkGEKkjE4RmFAnoQs248vrrFkEOmbE3QQbIG95lvwCi&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_ss=791a0&oh=03_Q7cD6wGrwzpQlXL8ohLnWz5gnb_9aNOweKoqNEtdFRg7EcYCug&oe=6B0EC245",
+    "height": 480,
+    "width": 720
+  },
+  "thumbnail": {
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t1.15752-9/864296011_1629580478662187_5384546557735381674_n.jpg?stp=cp0_dst-jpg_s64x64_tt6&_nc_cat=107&ccb=1-7&_nc_sid=9f807c&_nc_ohc=JTG3DGQ1UpgQ7kNvwES8nGx&_nc_oc=Adox9SwMsd5bWZoxIKzW7vhPha9T84z2LDqgnEuqhNKAlDkGEKkjE4RmFAnoQs248vrrFkEOmbE3QQbIG95lvwCi&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_ss=791a0&oh=03_Q7cD6wEjt1w9YvNsgitkCLnttweC4-0zq0OLX9unuqH9O1FfaA&oe=6B0EC245"
+  },
+  "photo_encodings": [],
+  "legacy_attachment_id": "1629580475328854",
+  "original_dimensions": {
+    "x": 2048,
+    "y": 1365
+  },
+  "original_extension": "jpg",
+  "render_as_sticker": false
+}

@@ -13,6 +13,7 @@
 
 import type { HelperFetchRequest } from "@prifly/extension-api";
 import {
+  parseFullPicture,
   parseSent,
   parseThreadHistory,
   parseThreadList,
@@ -24,6 +25,7 @@ import type { ThreadRead } from "./results";
 export const ORIGIN = "https://www.facebook.com";
 export const GRAPHQL_URL = `${ORIGIN}/api/graphql/`;
 export const SEND_URL = `${ORIGIN}/messaging/send/`;
+export const PHOTO_URL = `${ORIGIN}/mercury/attachments/photo/`;
 
 export type DocName = "MessengerGraphQLThreadlistFetcher" | "MessengerGraphQLThreadFetcher";
 
@@ -135,6 +137,29 @@ export function threadHistory(
     { id, message_limit: max, load_messages: true, load_read_receipts: false, before: null },
     (body, creds) => parseThreadHistory(body, creds.userId, names),
   );
+}
+
+/**
+ * One photo's original-size URL, asked of the old `mercury` endpoint the fbchat library used
+ * (`fetch_image_url`): a GET with the photo's attachment id, answered `for (;;);` and JSON with a
+ * ServerRedirect to the file. A redirect is not followed (`manual`), so a 302 reads as an opaque
+ * answer. UNVERIFIED in 2026 (docs/page-notes.md): the parse says null for anything but that
+ * shape, which the caller takes as "no full-size URL".
+ */
+export function fullPicture(photoId: string): Recipe<string> {
+  return {
+    name: "photo.full",
+    retry: "safe",
+    parse: (body) => parseFullPicture(body),
+    build: (creds) => ({
+      url: `${PHOTO_URL}?${new URLSearchParams({ photo_id: photoId, ...common(creds) }).toString()}`,
+      method: "GET",
+      headers: { accept: "*/*", "x-fb-lsd": creds.lsd },
+      redirect: "manual",
+      origin: ORIGIN,
+      referer: `${ORIGIN}/messages/`,
+    }),
+  };
 }
 
 /** A random id the web client stamps a message with, so a resend is seen as the same message. */

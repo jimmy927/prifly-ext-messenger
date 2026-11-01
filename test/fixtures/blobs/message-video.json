@@ -1,0 +1,29 @@
+{
+  "__typename": "MessageVideo",
+  "attribution_app": null,
+  "attribution_metadata": null,
+  "filename": "video-0268ba5c-6a53-47ce-ba3d-9a8b03488433-1793529963.mp4",
+  "playable_url": "https://scontent-arn2-1.xx.fbcdn.net/o1/v/t2/f2/m483/AQPHCCKB06K8d5Oph_8i4yxK09y0me3EaZPacd3ksO1cVt4UjyVNvxobf3Y4ph1pRibO1Ll_ijiYsi5L432Cxh5qhaxuAHoVdOA82qW43g.mp4?_nc_cat=102&_nc_sid=4f86bc&_nc_ht=scontent-arn2-1.xx.fbcdn.net&_nc_ohc=s489uPqkTg8Q7kNvwGn1m9o&ccb=17-1&_nc_gid=90Bnl_mvYHwGVCw3jX--qg&_nc_ss=791a0&_nc_zt=28&oh=03_Q7cD6wFiUaIWegOA1IAxhwaL4BY86fjBbF8tYQTAg_VSKpXZig&oe=6AE93188&dl=1",
+  "chat_image": {
+    "height": 206,
+    "width": 116,
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t15.3394-10/885464113_2458352474988109_866277371745187146_n.jpg?stp=dst-jpg_s206x206_tt6&_nc_cat=101&ccb=1-7&_nc_sid=56d81d&_nc_ohc=-8wWPIRnQooQ7kNvwFDWSU5&_nc_oc=AdqNQIxBe1eG1MYTrkfWOLLinJwszJlfbE2hCggx0Qd58W38SkBLX-kxKWkq9284Pu-R2jCOBLmEpARMaP1nVg2-&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_gid=90Bnl_mvYHwGVCw3jX--qg&_nc_ss=791a0&oh=03_Q7cD6wFQcTq2XHrKji9TlW3XIj-XWPTMwSwu9xnZjwkUsPrgCg&oe=6AED040B"
+  },
+  "legacy_attachment_id": "1834227937705429",
+  "video_type": "FILE_ATTACHMENT",
+  "original_dimensions": {
+    "x": 720,
+    "y": 1280
+  },
+  "playable_duration_in_ms": 9000,
+  "large_image": {
+    "height": 640,
+    "width": 360,
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t15.3394-10/885464113_2458352474988109_866277371745187146_n.jpg?stp=dst-jpg_s640x640_tt6&_nc_cat=101&ccb=1-7&_nc_sid=56d81d&_nc_ohc=-8wWPIRnQooQ7kNvwFDWSU5&_nc_oc=AdqNQIxBe1eG1MYTrkfWOLLinJwszJlfbE2hCggx0Qd58W38SkBLX-kxKWkq9284Pu-R2jCOBLmEpARMaP1nVg2-&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_gid=90Bnl_mvYHwGVCw3jX--qg&_nc_ss=791a0&oh=03_Q7cD6wG-CVygBphiA7AeCABUq9_MLOG-6oycX5dIbg_84iXqwQ&oe=6AED040B"
+  },
+  "inbox_image": {
+    "height": 464,
+    "width": 261,
+    "uri": "https://scontent-arn2-1.xx.fbcdn.net/v/t15.3394-10/885464113_2458352474988109_866277371745187146_n.jpg?stp=dst-jpg_p261x260_tt6&_nc_cat=101&ccb=1-7&_nc_sid=56d81d&_nc_ohc=-8wWPIRnQooQ7kNvwFDWSU5&_nc_oc=AdqNQIxBe1eG1MYTrkfWOLLinJwszJlfbE2hCggx0Qd58W38SkBLX-kxKWkq9284Pu-R2jCOBLmEpARMaP1nVg2-&_nc_zt=23&_nc_ht=scontent-arn2-1.xx&_nc_gid=90Bnl_mvYHwGVCw3jX--qg&_nc_ss=791a0&oh=03_Q7cD6wFftHEd_KNqjp7cSm8SE9oh7cpvCSTBJDFXx2zbTsvSdg&oe=6AED040B"
+  }
+}

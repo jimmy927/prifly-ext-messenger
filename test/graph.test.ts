@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
-import { parseBody, parseSent, parseThreadHistory, parseThreadList } from "../graph";
+import {
+  parseBody,
+  parseFullPicture,
+  parseSent,
+  parseThreadHistory,
+  parseThreadList,
+} from "../graph";
 import { classify, jazoest, offlineId } from "../web";
-import { GROUP_THREAD, LIST, ME, NO_THREAD } from "./fake-graph";
+import { GROUP_THREAD, LIST, ME, NO_THREAD, PHOTO_THREAD, photoRedirect } from "./fake-graph";
 
 test("an answer's guard is taken off, and only the first of several objects is read", () => {
   expect(parseBody('for (;;);{"a":1}')).toEqual({ a: 1 });
@@ -47,6 +53,52 @@ test("a send's answer is the message id, Facebook's error, or unreadable", () =>
     error: "Not delivered",
   });
   expect(parseSent('for (;;);{"payload":{}}')).toBeNull();
+});
+
+test("a picture keeps its preview as src, its id and its original size; a video is its mp4", () => {
+  const read = parseThreadHistory(JSON.stringify(PHOTO_THREAD), ME);
+  if (read === null || read === "missing") throw new Error("not read");
+  const [first, second, video] = read.messages[0]?.images ?? [];
+  // large_preview (720 px) first, as before; nothing claims it is the original.
+  expect(first?.src).toContain("stp=dst-jpg_s720x720");
+  expect(first).toMatchObject({ id: "111", width: 2048, height: 1365 });
+  expect(first?.full).toBeUndefined();
+  expect(second?.id).toBe("222");
+  expect(video).toMatchObject({
+    kind: "video",
+    id: "1834227937705429",
+    width: 720,
+    height: 1280,
+    seconds: 9,
+  });
+  expect(video?.src).toContain(".mp4?");
+});
+
+test("a message with only a video is kept, and a blob without any URL is dropped", () => {
+  const thread = structuredClone(PHOTO_THREAD);
+  const node = thread.data.message_thread.messages.nodes[0];
+  if (node === undefined) throw new Error("no node");
+  node.message = { text: "" };
+  node.blob_attachments = [{ __typename: "MessageFile" }, node.blob_attachments[2] ?? {}];
+  const read = parseThreadHistory(JSON.stringify(thread), ME);
+  if (read === null || read === "missing") throw new Error("not read");
+  expect(read.messages[0]?.images.map((i) => i.kind)).toEqual(["video"]);
+});
+
+test("the full-size photo answer: the first fbcdn URL of a ServerRedirect, else null", () => {
+  const url = "https://scontent-arn2-1.xx.fbcdn.net/v/t1.15752-9/full_n.jpg?oh=03_x&oe=6B0EC245";
+  expect(parseFullPicture(photoRedirect(url))).toBe(url);
+  // Unescaped, and with another module's URL before it.
+  const other = ["Other", "m", [], ["https://example.com/a.jpg"]];
+  const redirect = ["ServerRedirect", "redirectPageTo", [], [url]];
+  expect(parseFullPicture(JSON.stringify({ jsmods: { require: [other, redirect] } }))).toBe(url);
+  // A redirect to somewhere that is not the photo CDN is not a photo.
+  expect(parseFullPicture(photoRedirect("https://www.facebook.com/login/"))).toBeNull();
+  expect(parseFullPicture("<!DOCTYPE html><html><body>Not Found</body></html>")).toBeNull();
+  expect(parseFullPicture("")).toBeNull();
+  expect(parseFullPicture(undefined)).toBeNull();
+  expect(parseFullPicture('for (;;);{"error":1357001}')).toBeNull();
+  expect(parseFullPicture('{"jsmods":{"require":[["ServerRedirect"],7,null]}}')).toBeNull();
 });
 
 test("replies are classified by status, final address and body", () => {

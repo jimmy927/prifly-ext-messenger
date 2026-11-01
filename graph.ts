@@ -133,14 +133,45 @@ export function parseThreadList(body: unknown, me: string): ThreadList | null {
   return { rows, people };
 }
 
+/** A positive number rounded to whole pixels or seconds; undefined when it is none. */
+function whole(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.round(value)
+    : undefined;
+}
+
+/**
+ * A message's pictures and videos. A `MessageImage` has sizes up to `large_preview` (720 px) but no
+ * full-size URI (seen live 2026-11-01), so `src` is a preview; its id and original size come along
+ * for `fullPicture` (`web.ts`). A `MessageVideo` is told by its `playable_url`.
+ */
 function pictures(message: Json): PictureRef[] {
   return list(message["blob_attachments"]).flatMap((item) => {
     const blob = record(item);
+    const video = text(blob?.["playable_url"]);
+    if (video !== "") {
+      const seconds = whole(Number(blob?.["playable_duration_in_ms"]) / 1000);
+      return [
+        { src: video, kind: "video" as const, ...knownOf(blob), ...(seconds ? { seconds } : {}) },
+      ];
+    }
     const src = ["large_preview", "preview", "thumbnail", "animated_image"]
       .map((key) => text(record(blob?.[key])?.["uri"]))
       .find((uri) => uri !== "");
-    return src === undefined ? [] : [{ src }];
+    return src === undefined ? [] : [{ src, ...knownOf(blob) }];
   });
+}
+
+/** What a blob says of the file itself: its attachment id and original size, where present. */
+function knownOf(blob: Json | null): Pick<PictureRef, "id" | "width" | "height"> {
+  const id = text(blob?.["legacy_attachment_id"]);
+  const sized = record(blob?.["original_dimensions"]);
+  const width = whole(sized?.["x"]);
+  const height = whole(sized?.["y"]);
+  return {
+    ...(id === "" ? {} : { id }),
+    ...(width === undefined || height === undefined ? {} : { width, height }),
+  };
 }
 
 function messageOf(
@@ -191,6 +222,28 @@ export function parseThreadHistory(
   if (!Array.isArray(nodes)) return null;
   const messages = nodes.flatMap((node) => messageOf(node, people, me, title, names) ?? []);
   return { name: title, e2ee: false, messages };
+}
+
+/**
+ * The full-size photo URL in `/mercury/attachments/photo/`'s answer: `for (;;);` and JSON whose
+ * `jsmods.require` holds `["ServerRedirect", "redirectPageTo", [], ["<url>", …]]`. The first
+ * fbcdn.net URL in such an entry; null for anything else (HTML, an empty answer, other JSON).
+ * UNVERIFIED in 2026: the shape is the one the fbchat library read (docs/page-notes.md).
+ */
+export function parseFullPicture(body: unknown): string | null {
+  const json = record(parseBody(body));
+  for (const entry of list(record(json?.["jsmods"])?.["require"])) {
+    if (!Array.isArray(entry) || entry[0] !== "ServerRedirect") continue;
+    for (const arg of list(entry[3])) {
+      const url = text(arg).replaceAll("\\/", "/");
+      try {
+        if (url.startsWith("https://") && new URL(url).hostname.endsWith(".fbcdn.net")) return url;
+      } catch {
+        // Not a URL: look at the next one.
+      }
+    }
+  }
+  return null;
 }
 
 export type Sent = { messageId: string } | { error: string };

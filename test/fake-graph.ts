@@ -112,6 +112,44 @@ export const GROUP_THREAD = {
   },
 };
 
+/** The blobs seen live on 2026-11-01 (test/fixtures/blobs): a `MessageImage` and a `MessageVideo`. */
+export const IMAGE_BLOB = JSON.parse(
+  readFileSync(join(FIXTURES, "blobs", "message-image.json"), "utf8"),
+) as Record<string, unknown>;
+export const VIDEO_BLOB = JSON.parse(
+  readFileSync(join(FIXTURES, "blobs", "message-video.json"), "utf8"),
+) as Record<string, unknown>;
+
+/** `GROUP_THREAD` with one message holding two pictures (ids 111, 222) and a video. */
+export const PHOTO_THREAD = {
+  data: {
+    message_thread: {
+      ...GROUP_THREAD.data.message_thread,
+      messages: {
+        nodes: [
+          {
+            __typename: "UserMessage",
+            message_sender: { id: "1004", email: "1004@facebook.com" },
+            timestamp_precise: "1760100000000",
+            message: { text: "look" },
+            blob_attachments: [
+              { ...IMAGE_BLOB, legacy_attachment_id: "111" },
+              { ...IMAGE_BLOB, legacy_attachment_id: "222" },
+              VIDEO_BLOB,
+            ] as Record<string, unknown>[],
+          },
+        ],
+      },
+    },
+  },
+};
+
+/** What `/mercury/attachments/photo/` answered in fbchat's day, for a photo. */
+export function photoRedirect(url: string): string {
+  const escaped = url.replaceAll("/", "\\/");
+  return `for (;;);{"__ar":1,"jsmods":{"require":[["Bootloader","enableBootload",[],[{}]],["ServerRedirect","redirectPageTo",[],["${escaped}",true,false]]]},"payload":null}`;
+}
+
 /** An end-to-end encrypted chat is not in Facebook's store: the answer has no thread. */
 export const NO_THREAD = { data: { message_thread: null } };
 

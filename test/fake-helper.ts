@@ -90,6 +90,7 @@ const CONNECTED: ExtensionHelperStatus = {
 
 function nameOf(request: HelperFetchRequest): string {
   if (request.url.includes("/messaging/send/")) return "messaging.send";
+  if (request.url.includes("/mercury/attachments/photo/")) return "photo.full";
   return request.headers?.["x-fb-friendly-name"] ?? request.url;
 }
 
