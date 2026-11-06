@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { STATUS_MS } from "../messenger";
 import { SITE_URL } from "../site";
 import { type Harness, start } from "./harness";
 
@@ -84,11 +83,11 @@ test("messenger_threads with include_encrypted reads the rail in the tab, encryp
   expect(h.helper.runs("threads")).toHaveLength(1);
 });
 
-test("a background refresh after a rail read keeps the encrypted chats it knows, with no tab", async () => {
+test("a plain list after a rail read keeps the encrypted chats it knows, with no tab", async () => {
   h = await start();
   await h.api.callTool("messenger_threads", { include_encrypted: true });
   const runs = h.helper.runs().length;
-  await h.clock.advance(STATUS_MS, h.settle);
+  await h.clock.advance(2 * MIN + 1, h.settle);
   expect(h.helper.runs()).toHaveLength(runs);
   const out = await h.api.callTool("messenger_threads", {});
   expect(out).toContain(
@@ -115,6 +114,8 @@ test("unreadOnly and limit narrow the list; bad arguments are refused", async ()
 test("a list under two minutes old answers at once; an older one is read again", async () => {
   h = await start();
   const lists = () => h?.helper.fetches("MessengerGraphQLThreadlistFetcher") ?? [];
+  expect(lists()).toHaveLength(0);
+  await h.api.callTool("messenger_threads", {});
   expect(lists()).toHaveLength(1);
   await h.api.callTool("messenger_threads", {});
   expect(lists()).toHaveLength(1);

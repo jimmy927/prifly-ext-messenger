@@ -1,11 +1,10 @@
 /**
  * The Messenger tab opens only for an end-to-end encrypted chat (a read, a send) or when the reader
- * asks for the encrypted chats in the list. Everything else, the background refresh included, is
- * fetches: the fake Helper records every `tab` and `run`, and these tests count them.
+ * asks for the encrypted chats in the list. Everything else is fetches, and only when a tool
+ * calls: the fake Helper records every `tab` and `run`, and these tests count them.
  */
 
 import { afterEach, expect, test } from "bun:test";
-import { STATUS_MS } from "../messenger";
 import { SITE_URL } from "../site";
 import { loadPages } from "./fake-helper";
 import { type Harness, start } from "./harness";
@@ -21,18 +20,20 @@ function tabCalls(m: Harness): number {
   return m.helper.calls.filter((c) => c.method === "tab" || c.method === "run").length;
 }
 
-test("a prifly start and every background refresh make no tab or run call", async () => {
+test("a tool call that lists threads makes no tab or run call", async () => {
   h = await start();
-  for (let i = 0; i < 4; i++) await h.clock.advance(STATUS_MS * 1.3, h.settle);
-  expect(h.helper.fetches(SITE_URL).length).toBeGreaterThanOrEqual(3);
+  await h.api.callTool("messenger_threads", {});
+  expect(h.helper.fetches(SITE_URL).length).toBeGreaterThanOrEqual(1);
   expect(tabCalls(h)).toBe(0);
-  expect(h.api.statuses.at(-1)).toBe("Connected through Chrome 154 · 3 conversations");
+  expect(h.api.statuses.at(-1)).toMatch(
+    /^Connected through Chrome 154 · 3 conversations · checked /,
+  );
 });
 
-test("a background refresh that sees a checkpoint or a signed-out page opens no tab either", async () => {
+test("a tool call that sees a checkpoint or a signed-out page opens no tab either", async () => {
   for (const state of ["checkpoint", "signed-out"]) {
     h = await start({ pages: [state] });
-    await h.clock.advance(STATUS_MS * 1.3, h.settle);
+    await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow();
     expect(h.helper.fetches(SITE_URL).length).toBeGreaterThan(0);
     expect(tabCalls(h)).toBe(0);
     await h.cleanup();
@@ -86,6 +87,7 @@ test("messenger_threads with include_encrypted reads the rail in a tab; without 
 
 test("a page fetch that fails on the network is reported, and no tab is opened in its place", async () => {
   h = await start();
+  await h.api.callTool("messenger_threads", {});
   await h.clock.advance(2 * 60_000 + 1, h.settle);
   h.helper.failNextFetch("network");
   await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow(
@@ -103,7 +105,6 @@ test("a page fetch that fails on the network is reported, and no tab is opened i
 
 test("a page fetch answered with a non-200 is reported with its status, with no tab", async () => {
   h = await start();
-  await h.clock.advance(2 * 60_000 + 1, h.settle);
   h.helper.answerFetch(SITE_URL, { status: 503, body: "unavailable" });
   await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow(
     "Facebook answered 503 to the Messenger page.",
@@ -111,15 +112,13 @@ test("a page fetch answered with a non-200 is reported with its status, with no 
   expect(tabCalls(h)).toBe(0);
 });
 
-test("a list the API fails to give is reported in the background and for a plain tool call, with no tab", async () => {
+test("a list the API fails to give is reported for a plain tool call, with no tab", async () => {
   h = await start();
   h.helper.answerFetch("MessengerGraphQLThreadlistFetcher", { status: 500, body: "oops" });
-  await h.clock.advance(STATUS_MS, h.settle);
+  await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Facebook answered 500");
   expect(h.messenger.lastError).toContain(
     "Facebook answered 500 to MessengerGraphQLThreadlistFetcher",
   );
-  await h.clock.advance(2 * 60_000 + 1, h.settle);
-  await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow("Facebook answered 500");
   expect(tabCalls(h)).toBe(0);
 });
 

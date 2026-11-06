@@ -45,7 +45,7 @@ export type Options = {
   dropsContent?: boolean;
   /** A prifly with `api.confirmEdit` (feature "confirm-edit"): the card's text can be edited. */
   editable?: boolean;
-  /** What the dice give, 0 to 1; 0 makes the background refresh exactly 15 minutes. */
+  /** What the dice give, 0 to 1 (the offline ids of sends). */
   random?: number;
 };
 

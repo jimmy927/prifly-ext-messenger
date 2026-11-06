@@ -27,9 +27,11 @@ OAuth, no public API, no second login.
   nothing). Cancel and nothing is sent. Confirm and it goes out: through the internal API for an unencrypted chat, typed
   and submitted in your Messenger tab (brought to the front) for an encrypted one. The session is told
   what was sent.
-- **One status line** in Settings → Extensions: "Connected through Chrome 154 · 12 conversations", or
-  what is in the way ("Enter your Messenger PIN in the Helper's tab"). It is refreshed in the
-  background at most every 15 minutes.
+- **One status line** in Settings → Extensions: "Connected through Chrome 154 · 12 conversations ·
+  checked 14:02", or what is in the way ("Enter your Messenger PIN in the Helper's tab"). It is drawn
+  only from what a tool call already read, so before the first call it says "Not checked yet: asks
+  Facebook only when a session uses a Messenger tool". Nothing is read in the background: with no
+  session calling a Messenger tool, no request goes to facebook.com.
 
 The plugin never answers a checkpoint or a PIN prompt: it tells you, and you deal with it in the tab.
 
@@ -46,10 +48,10 @@ Two Helper lanes: the page code in the one reused background tab (4 s apart, 50 
 hour; used only for encrypted chats) and the requests to facebook.com (2 s apart, 120 an hour). A list read under two minutes old is reused; when
 an older list cannot be read again, the tool says so instead of answering from the old one. A send
 whose answer is unclear (lost, timed out, unreadable) is reported as "not known whether the message
-went out", never as a failure, so it is not sent twice. In
-the background only the fetched Messenger page (the probe) and the API's list are read, every 15 minutes
-at the most, and 30 minutes after a PIN prompt, a checkpoint, a signed-out page or two failures in a row;
-the background never touches a tab. A request that fails is reported in the tool's answer; no tab is
+went out", never as a failure, so it is not sent twice. Nothing is
+requested in the background: no timer, no read when prifly starts or the Helper connects. Facebook closed
+an account for automated requests nobody had asked for, so a request leaves only when a session calls
+a Messenger tool (the fetched Messenger page, the probe, goes first, then the call). A request that fails is reported in the tool's answer; no tab is
 opened in its place. Meta's terms forbid automated
 access; the risk of using this on your own account is yours.
 
@@ -60,7 +62,7 @@ access; the risk of using this on your own account is yours.
 | `prifly-extension.json` | The manifest: the Helper's sites and why |
 | `index.ts` | What prifly imports: `activate` |
 | `tools.ts` | The three MCP tools; the confirm card of a send |
-| `messenger.ts` | The core: which road a read or send takes, the cache, the background refresh |
+| `messenger.ts` | The core: which road a read or send takes, the cache, the status line (no background reads) |
 | `list.ts` | The list from the API and the rail together, and the `Route:` line of a list answer |
 | `clock.ts` | The real clock (the tests use a fake one) |
 | `web.ts`, `graph.ts` | Facebook's internal API: the requests, and reading their answers |

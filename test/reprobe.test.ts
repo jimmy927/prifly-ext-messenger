@@ -5,7 +5,6 @@
  */
 
 import { afterEach, expect, test } from "bun:test";
-import { BACKOFF_MS, STATUS_MS } from "../messenger";
 import { SITE_URL } from "../site";
 import { loadPages } from "./fake-helper";
 import { type Harness, start } from "./harness";
@@ -30,12 +29,11 @@ function tabSays(state: string, evidence = {}) {
   h?.helper.answer("probe", { version: "2026-10-b", state, user: "", lang: "en", evidence });
 }
 
-/** A harness whose background refresh has just fetched a page in `state`. */
+/** A harness whose first tool call has just fetched a page in `state` and been refused. */
 async function seen(state: string): Promise<Harness> {
   h = await start();
   h.helper.siteIs(state);
-  await h.clock.advance(STATUS_MS, h.settle);
-  expect(h.clock.waiting()).toEqual([BACKOFF_MS]);
+  await expect(h.api.callTool("messenger_threads", {})).rejects.toThrow();
   return h;
 }
 
@@ -49,7 +47,6 @@ for (const state of ["checkpoint", "signed-out"]) {
     expect(await m.api.callTool("messenger_threads", {})).toContain("3 conversations");
     expect(m.helper.fetches(SITE_URL)).toHaveLength(pages + 1);
     expect(m.messenger.problem()).toBeNull();
-    expect(m.clock.waiting()).toEqual([STATUS_MS]);
     expect(m.helper.runs()).toEqual([]);
     expect(m.helper.tabs()).toEqual([]);
   });

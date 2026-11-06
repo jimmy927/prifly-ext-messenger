@@ -67,7 +67,7 @@ export type Listed = { rows: ThreadRow[]; source: ListSource };
 export type ListReads = {
   /** The API's list. */
   api(): Promise<Read<ThreadRow[]>>;
-  /** The left rail of the Messenger tab; null when no tab is to be opened (a background refresh). */
+  /** The left rail of the Messenger tab; null when no tab is to be opened (a plain list read). */
   rail: (() => Promise<Read<ThreadRow[]>>) | null;
   /** Why the rail was asked for but not read (a PIN prompt in the tab); "" when it was readable. */
   railBlocked: string;

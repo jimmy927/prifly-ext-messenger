@@ -11,9 +11,11 @@
  *    has none. The tab is opened only when a tool call needs it: a read or send in an encrypted
  *    chat, or `messenger_threads` with `include_encrypted`.
  *
- * In the background it only refreshes the status line: the fetched probe and the API's list, every
- * 15 minutes at the most (30 after a page state such as a checkpoint), and only while the Helper is
- * connected. It never touches a tab.
+ * In the background it does nothing: no timer, no read when the plugin starts, none when the Helper
+ * connects or reconnects. Facebook closed a reader's account for automation after this plugin's
+ * 15-minute status refresh asked on its own, so a request leaves only when a session calls a tool.
+ * The status line is drawn from what those calls already read, and from the Helper's own state,
+ * which needs no request.
  */
 
 import type { ExtensionApi } from "@prifly/extension-api";
@@ -50,9 +52,6 @@ import {
 
 /** A list read this young answers a tool without asking again. */
 export const CACHE_MS = 120_000;
-/** The status line is refreshed in the background at most this often. */
-export const STATUS_MS = 15 * 60_000;
-export const BACKOFF_MS = 30 * 60_000;
 /** A page state (PIN, checkpoint, signed out) is looked at again at most this often. */
 export const RECHECK_MS = 60_000;
 export const LIST_LIMIT = 40;
@@ -78,15 +77,10 @@ export class Messenger {
   private readonly plain = new Set<string>();
   /** Names by id from the API's list: a thread's API answer has only ids. */
   private readonly people: Record<string, string> = {};
-  private failures = 0;
-  private backedOff = false;
   private lastTry = 0;
   private shown = "";
   private running: Promise<void> | null = null;
   private runningRail = false;
-  private ticking: Promise<void> | null = null;
-  private cancel: (() => void) | null = null;
-  private stopped = true;
 
   readonly api: ExtensionApi;
   readonly helper: Helper;
@@ -117,43 +111,24 @@ export class Messenger {
     return problemOf(this.helper.readiness(), this.access);
   }
 
-  /** Starts watching the Helper and refreshing the status line; the function it returns stops both. */
+  /**
+   * Starts drawing the status line from the Helper's state; the function it returns stops it. Sends
+   * nothing to Facebook: not now, not when the Helper connects, never on a timer.
+   */
   start(): () => void {
-    this.stopped = false;
-    let wasReady = this.ready();
+    let live = true;
     this.helper.onStatus(() => {
-      const ready = this.ready();
-      if (ready && !wasReady) this.ticking = this.refresh().catch(() => undefined);
-      wasReady = ready;
-      this.showStatus();
+      if (live) this.showStatus();
     });
-    if (wasReady) this.ticking = this.refresh().catch(() => undefined);
-    else this.schedule();
     this.showStatus();
     return () => {
-      this.stopped = true;
-      this.cancel?.();
-      this.cancel = null;
+      live = false;
     };
   }
 
   /** Resolves when the reads that are running have ended. */
   async settled(): Promise<void> {
     await this.running;
-    await this.ticking;
-  }
-
-  /** The next background refresh: 15 minutes and up to 30 % more, or 30 minutes while backed off. */
-  private schedule(): void {
-    this.cancel?.();
-    this.cancel = null;
-    if (this.stopped) return;
-    const delay = this.backedOff ? BACKOFF_MS : Math.round(STATUS_MS * (1 + this.random() * 0.3));
-    this.cancel = this.clock.timer(() => {
-      this.ticking = this.ready()
-        ? this.refresh().catch(() => undefined)
-        : Promise.resolve(this.schedule());
-    }, delay);
   }
 
   /** Sets the status line when what it says changed. */
@@ -189,14 +164,11 @@ export class Messenger {
     } catch (caught) {
       this.fail("other", caught instanceof Error ? caught.message : String(caught));
     }
-    this.schedule();
     this.showStatus();
   }
 
   private fail(kind: string, message: string): void {
-    this.failures++;
     this.lastError = `${kind}: ${message}`;
-    this.backedOff = this.failures >= 2;
     this.api.log("read_failed", { kind, message: message.slice(0, 200) });
   }
 
@@ -204,9 +176,6 @@ export class Messenger {
     const site = await this.readSite();
     if (!site.ok) return this.fail(site.kind, site.message);
     if (site.value.state !== "signed-in") {
-      // Asking again soon would only look like what Facebook doubts.
-      this.failures = 0;
-      this.backedOff = true;
       return;
     }
     const rows = await this.readList(rail);
@@ -219,9 +188,6 @@ export class Messenger {
     ];
     this.state.source = rows.value.source;
     this.state.readAt = this.now();
-    this.failures = 0;
-    // A PIN prompt leaves the API working; it still slows the background down.
-    this.backedOff = this.access === "pin-needed";
     this.lastError = "";
     await saveState(this.api.folder, this.state);
   }
@@ -291,7 +257,7 @@ export class Messenger {
   /**
    * The page state as the Messenger tab shows it: the PIN check, which only the tab can make. A
    * PIN prompt may be a tab opened before the unlock, which a reload shows as unlocked (`reprobe`).
-   * Part of the tab route only: nothing in the background or on the API route calls this.
+   * Part of the tab route only: nothing on the API route calls this.
    */
   private async probeTab(): Promise<Read<Probe>> {
     const probe = await this.tab.probe();

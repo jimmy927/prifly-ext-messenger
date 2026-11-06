@@ -13,7 +13,7 @@ The plugin has two roads, both through the prifly Helper in the reader's own bro
   One tab, one command at a time (`facebook.com`, 4 s apart, 60 an hour). Used only when a tool call
   needs it: a read or send in an encrypted chat, `messenger_threads` with `include_encrypted: true`,
   or a send to an id that is in neither the list nor the API's store (the rail is read to find it).
-  The background refresh never calls `helper.tab` or `helper.run`; if a fetch fails, nothing falls
+  No refresh on the API route calls `helper.tab` or `helper.run`; if a fetch fails, nothing falls
   back to the tab.
 
 Every tool answer has a `Route:` line that says which road served it and, for the tab, why
@@ -115,8 +115,7 @@ codes of `fb_dtsg`), `lsd`. Seen working live for both reads.
 ### Tokens and the sign-in probe (`site.ts`) (UNVERIFIED against live Facebook)
 
 One `GET https://www.facebook.com/messages/` (`accept: text/html`, `redirect: "follow"`, credentials
-included), with `cookies: ["c_user"]` so the Helper hands that cookie back. Done on every background
-refresh (so the tokens are always fresh) and whenever a tool needs tokens and has none.
+included), with `cookies: ["c_user"]` so the Helper hands that cookie back. Done before a tool call that finds the page state unknown or not signed in, and whenever a tool needs tokens and has none.
 
 | Field | Read from |
 |---|---|
@@ -279,9 +278,8 @@ event) sends, and that the box empties after a send.
   `/login.php*`, `/checkpoint/*`, `/two_step_verification/*` so that a signed-out or checkpoint
   redirect of the fetched Messenger page is not refused as leaving the sites. Check live that the
   Helper accepts these; if it still refuses, the error says `refused` and the tool answer shows it.
-- In the background the plugin only refreshes the status line: the fetched Messenger page (probe and
-  tokens) and the API's list every 15 minutes (up to 30 % later), 30 minutes after a page state or two
-  failures in a row. The list holds the API's rows plus the encrypted chats already known from an
+- In the background the plugin requests nothing (no timer, no read at activate or when the Helper
+  connects); the status line is drawn from what tool calls read. The list holds the API's rows plus the encrypted chats already known from an
   earlier rail read (`state.e2ee`, the e2ee rows of the last list). The rail is read, and the PIN
   checked, only when `messenger_threads` is asked for `include_encrypted`, an encrypted chat is read
   or sent, or a send names an id that neither the list nor the API knows.
